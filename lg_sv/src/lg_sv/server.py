@@ -32,6 +32,9 @@ ZOOM_MAX = 40
 INITIAL_ZOOM = 40
 # IDLE_TIME_UNTIL_SNAP = 1.25
 SNAP_DURATION = 15.0
+# An unchanged pov is still republished this often, so a freshly loaded
+# browser picks it up without waiting for someone to navigate.
+POV_KEEPALIVE_PERIOD = 1.0
 
 
 def clamp(val, low, high):
@@ -158,6 +161,7 @@ class PanoViewerServer:
         self.location = Pose2D()
         self.pov = Quaternion()
         self.pov.w = INITIAL_ZOOM  # TODO is this alright?
+        self.last_pov_pub_t = 0
         self.panoid = str()
         self.last_twist_msg = Twist()
         self.tilt_method = self.tilt_snappy
@@ -175,10 +179,15 @@ class PanoViewerServer:
     def _tick(self, e):
         if e.last_real is None:
             return
+        # Navigation input is ignored while hidden, so there is nothing to project.
+        if not self.state:
+            return
 
         dt = (e.current_real - e.last_real).to_sec()
 
         npov = self.project_pov(self.last_twist_msg, dt)
+        if npov == self.pov and rospy.get_time() - self.last_pov_pub_t < POV_KEEPALIVE_PERIOD:
+            return
         try:
             self.pub_pov(npov)
         except ROSException as error:
@@ -239,6 +248,7 @@ class PanoViewerServer:
         Publishes the new pov after setting the instance variable
         """
         self.pov = pov
+        self.last_pov_pub_t = rospy.get_time()
         self.pov_pub.publish(pov)
 
     def handle_pov_msg(self, quaternion):

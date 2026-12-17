@@ -76,3 +76,4 @@ class ManagedAdhocBrowser(ManagedBrowser):
     def close(self, delay=None):
         self.set_state(ApplicationState.STOPPED)
         self.clear_tmp_dir()
+        self.close_log_files()

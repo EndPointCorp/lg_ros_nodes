@@ -77,7 +77,7 @@ def make_viewsync():
         '/earth/pose', PoseStamped, queue_size=3
     )
     planet_pub = rospy.Publisher(
-        '/earth/planet', String, queue_size=3
+        '/earth/planet', String, queue_size=3, latch=True
     )
 
     relay = ViewsyncRelay(

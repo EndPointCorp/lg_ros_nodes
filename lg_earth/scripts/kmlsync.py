@@ -50,7 +50,7 @@ def main():
         (r'/master.kml', KmlMasterHandler),
         (r'/network_link_update.kml', KmlUpdateHandler),
         (r'/query.html', KmlQueryHandler),
-    ], debug=True)
+    ])
 
     global_dependency_timeout = int(rospy.get_param('~global_dependency_timeout', 15))
 
