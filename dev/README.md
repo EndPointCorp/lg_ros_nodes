@@ -1,5 +1,11 @@
 # dev/ — running local lg_ros_nodes changes on a display node
 
+> **Test before you deploy:** `dev/test-image/run.sh` checks this checkout
+> against the released image in throwaway containers on the headnode
+> (conversion, sys.deps, imports, node startup, behaviour tests), with no
+> image build and nothing on a display node. See
+> [`test-image/README.md`](test-image/README.md).
+
 Four ways to get this checkout onto `42-a`, in increasing order of how long they
 last. The real change still ships via a `lg_version` manifest → Jenkins.
 
