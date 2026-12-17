@@ -574,7 +574,3 @@ class ActivityTracker:
         for source in self.initialized_sources:
             source.is_active()
         self._check_states()
-
-    def _sleep_between_checks(self):
-        # rospy.sleep(self.timeout)
-        pass

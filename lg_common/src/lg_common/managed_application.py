@@ -11,8 +11,6 @@ from lg_common.helpers import is_valid_state
 from lg_common.logger import get_logger
 logger = get_logger('managed_application')
 
-SIG_RETRY_DELAY = 0.05
-
 
 class ManagedApplication(object):
     def __init__(self, cmd, shell=False, window=None, initial_state=None, respawn=True, env=None,

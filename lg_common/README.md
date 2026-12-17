@@ -224,7 +224,3 @@ See `src/lg_common/managed_browser.py` for default args.
 #### lg\_common.ManagedWindow
 
 Window manager.
-
-#### lg\_common.SceneListener
-
-Runs a callback upon scene messages.

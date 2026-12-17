@@ -122,10 +122,6 @@ class ManagedWindow(object):
         with self.lock:
             self.is_visible = visible
 
-    def set_geometry(self, geometry):
-        with self.lock:
-            self.geometry = geometry
-
     def converge(self):
         with self.lock:
             cmd = self._get_command()

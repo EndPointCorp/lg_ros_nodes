@@ -27,8 +27,6 @@ FORWARD_THRESHOLD = 0.2
 BACKWARDS_THRESHOLD = 0.2
 MOVEMENT_REPEAT_DELAY = 0.6
 # TODO figure out some good values here
-COEFFICIENT_LOW = 0.1
-COEFFICIENT_HIGH = 3
 ZOOM_MIN = 40
 ZOOM_MAX = 40
 INITIAL_ZOOM = 40
@@ -437,15 +435,6 @@ class PanoViewerServer:
             return None  # don't update anything
         self.pub_panoid(move_to)
         return True
-
-    def getCoefficient(self):
-        """
-        Find the ratio of time in between nav messages and
-        expected interval. Clamp the result and return.
-        """
-        coefficient = self.time_since_last_nav_msg / self.space_nav_interval
-        coefficient = clamp(coefficient, COEFFICIENT_LOW, COEFFICIENT_HIGH)
-        return coefficient
 
     def handle_soft_relaunch(self, *args, **kwargs):
         """

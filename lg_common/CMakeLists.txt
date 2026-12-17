@@ -26,8 +26,6 @@ catkin_install_python(PROGRAMS
   scripts/adhoc_browser
   scripts/state_setter
   scripts/touchscreen
-  scripts/command_handler_node.py
-  scripts/command_handler_node
   scripts/readiness.py
   scripts/readiness
   scripts/uscs_service

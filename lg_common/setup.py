@@ -18,7 +18,6 @@ d = generate_distutils_setup(
             'extensions/minimize_adhoc_browser/*/*'
         ]
     },
-    scripts=['bin/lg-code-to-command'],
     requires=[]
 )
 
