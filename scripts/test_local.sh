@@ -29,7 +29,9 @@ NETWORK="${ID}-net"
 BROKER="${ID}-mq"
 
 cleanup() {
-    docker rm -f "${BROKER}" >/dev/null 2>&1 || true
+    # -v: the mosquitto image declares two anonymous volumes; without it every
+    # run leaves both behind (removing the container explicitly beats --rm to it)
+    docker rm -fv "${BROKER}" >/dev/null 2>&1 || true
     docker network rm "${NETWORK}" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
