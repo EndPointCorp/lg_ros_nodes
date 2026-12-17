@@ -1,0 +1,54 @@
+# Runs the same tests and linters the Jenkins pipeline ran (scripts/run_tests.sh):
+# catkin's registered tests, pycodestyle, cppcheck and eslint, inside the image
+# the repo's Dockerfile builds. Building and deploying debs stays in the
+# Jenkinsfile, since it needs the aptly server and its SSH key.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+# Nothing here needs to write to the repo, and PR code never sees a secret.
+permissions:
+  contents: read
+
+# A new push to a PR cancels the run for the push before it.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      # The image is several GB and the build holds more than one copy of it
+      # (builder cache, export, the loaded image). The runner's preinstalled
+      # Android, .NET and Haskell toolchains are not used here and take up
+      # about 30 GB.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # The apt, ROS and rosdep layers come before the source is copied in, so
+      # they are reused from the cache until the Dockerfile or a package.xml
+      # changes. Only the catkin build of the checkout reruns every time.
+      - name: Build the test image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: lg_ros_nodes:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run tests and linters
+        run: docker run --rm -u 0 lg_ros_nodes:ci /src/lg_ros_nodes/scripts/run_tests.sh
