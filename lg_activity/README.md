@@ -19,6 +19,16 @@ Observes X11 keyboard presses, mouse button presses, and pointer motion with
 the RECORD extension, without grabbing input. It publishes throttled
 `std_msgs/Bool` messages on `/kb_mouse_activity` for the tracker to consume.
 
+#### Parameters
+
+* `~topic` [string] - topic the activity messages are published on.
+  Default: `/kb_mouse_activity`
+* `~min_interval` [float] - minimum seconds between two activity messages.
+  Input in between is dropped, so continuous pointer motion becomes a
+  heartbeat rather than a stream. Default: `0.25`
+* `/global_dependency_timeout` [int] - seconds to wait for the X server
+  before giving up. Default: `15`
+
 ### tracker.py
 
 Tracker is a configurable ROS node that initializes activity tracking
