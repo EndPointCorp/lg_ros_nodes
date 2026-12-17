@@ -195,7 +195,10 @@ class TouchRouter:
                 # It's Earth!  At least a little bit.
                 self.spacenav_mode = True
                 rects = [absolute_geometry(w) for w in windows if w['activity'] not in self.multitouch_windows]
-                rects.append(ManagedWindow.lookup_viewport_geometry('touchscreen_button'))
+                try:
+                    rects.append(ManagedWindow.lookup_viewport_geometry('touchscreen_button'))
+                except KeyError:
+                    pass  # Not every layout has a touchscreen button viewport.
                 rects = [g for g in rects if g is not None]
                 self.spacenav_exclusion_rects = rects
                 # logger.info(f'routing to spacenav: {self.spacenav_viewport}')

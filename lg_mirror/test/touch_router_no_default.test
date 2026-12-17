@@ -1,4 +1,7 @@
 <launch>
+    <!-- The node cannot start without these; this launch only omits the default viewport. -->
+    <param name="/viewport/touchscreen" value="1024x1024+0+0" />
+    <param name="/viewport/wall_a" value="10240x10240+0+0" />
     <!-- Development static file server for the -->
     <node name="dev_webserver" pkg="lg_common" type="dev_webserver.py">
         <param name="port" value="8013" />
@@ -13,5 +16,7 @@
     </node>
   <node name="touch_router" pkg="lg_mirror" type="touch_router_node.py">
   </node>
-  <test test-name="test_touch_router" pkg="lg_mirror" type="test_touch_router.py" />
+  <!-- rostest names the results file after test-name, so it must differ from
+       touch_router.test's or one launch's results replace the other's. -->
+  <test test-name="test_touch_router_no_default" pkg="lg_mirror" type="test_touch_router.py" />
 </launch>
