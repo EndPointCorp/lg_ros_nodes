@@ -146,19 +146,6 @@ class AdhocBrowserDirectorBridge():
                             lambda event, b=browser: self._delayed_create(b, gen),
                             oneshot=True)
 
-    def _preload_scene(self, adhoc_browsers_list):
-        """
-        Iterates over adhoc browsers list and if ALL adhoc browsers
-        on the list have preload set to true, then it's going to preload
-        the scene in the background using smooth transision
-
-        Returns bool
-        """
-        for browser in adhoc_browsers_list:
-            if not browser.preload:
-                return False
-        return True
-
     def _get_viewport_offset(self):
         """
         Adhoc browser needs geometry that's honoring viewport offsets

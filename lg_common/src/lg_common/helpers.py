@@ -1,9 +1,7 @@
-import os
 import sys
 import json
 import rospy
 import base64
-import urllib.request, urllib.parse, urllib.error
 import hashlib
 import urllib.parse
 import random
@@ -15,14 +13,6 @@ from lg_msg_defs.msg import ApplicationState, WindowGeometry
 from lg_common.logger import get_logger
 
 logger = get_logger("helpers_functions")
-
-
-class PublisherSubscriberConnectionsException(Exception):
-    pass
-
-
-class WrongActivityDefinition(Exception):
-    pass
 
 
 class DependencyException(Exception):
@@ -68,73 +58,6 @@ def add_url_params(url, **params):
     return urllib.parse.urlunparse(url_parts)
 
 
-def geometry_compare(adhoc_browser_message, managed_adhoc_browser_instance):
-    """
-    Accepts adhoc browser message and ManagedAdhocBrowser instnace
-    and compares geometry of these
-    returns bool
-    """
-    geometry_match = (
-        int(adhoc_browser_message.geometry.x) == int(managed_adhoc_browser_instance.geometry.x)
-        and int(adhoc_browser_message.geometry.y) == int(managed_adhoc_browser_instance.geometry.y)
-        and int(adhoc_browser_message.geometry.width) == int(managed_adhoc_browser_instance.geometry.width)
-        and int(adhoc_browser_message.geometry.height) == int(managed_adhoc_browser_instance.geometry.height))
-
-    return geometry_match
-
-
-def url_compare(a0, b0):
-    """
-    Compare two urls for equivalence. Order of query parameters is ignored.
-
-    Args:
-        a0 (str)
-        b0 (str)
-
-    Returns:
-        True if the urls are equivalent.
-    """
-    a = urllib.parse.urlparse(a0)
-    b = urllib.parse.urlparse(b0)
-
-    if a.scheme != b.scheme:
-        return False
-
-    if a.netloc != b.netloc:
-        return False
-
-    if a.path != b.path:
-        return False
-
-    if a.params != b.params:
-        return False
-
-    if a.fragment != b.fragment:
-        return False
-
-    qa = urllib.parse.parse_qs(a.query)
-    qb = urllib.parse.parse_qs(b.query)
-    if qa != qb:
-        return False
-
-    return True
-
-
-def geometry_compare(adhoc_browser_message, managed_adhoc_browser_instance):
-    """
-    Accepts adhoc browser message and ManagedAdhocBrowser instnace
-    and compares geometry of these
-    returns bool
-    """
-    geometry_match = (
-        int(adhoc_browser_message.geometry.x) == int(managed_adhoc_browser_instance.geometry.x)
-        and int(adhoc_browser_message.geometry.y) == int(managed_adhoc_browser_instance.geometry.y)
-        and int(adhoc_browser_message.geometry.width) == int(managed_adhoc_browser_instance.geometry.width)
-        and int(adhoc_browser_message.geometry.height) == int(managed_adhoc_browser_instance.geometry.height))
-
-    return geometry_match
-
-
 def write_log_to_file(message):
     """
     Write a log line to a file - don't use it in production!
@@ -159,26 +82,6 @@ def get_app_instances_ids(instances):
     Accepts a dictionary of id: AppInstance and returns a set of keys
     """
     return set(instances.keys())
-
-
-def get_app_instances_to_manage(current_instances, incoming_instances, manage_action=None):
-    """
-    Accepts two sets of app ids (current and new) and returns a list of instances
-    that should be created, removed or updated on the basis of `manage_action` parameter
-    """
-
-    if manage_action == 'remove':
-        instances_ids_to_remove = current_instances - incoming_instances
-        return list(instances_ids_to_remove)
-    elif manage_action == 'update':
-        instances_ids_to_update = current_instances & incoming_instances
-        return list(instances_ids_to_update)
-    elif manage_action == 'create':
-        instances_ids_to_create = incoming_instances - current_instances
-        return list(instances_ids_to_create)
-    else:
-        logger.error("No action provided for get_app_instances_to_manage")
-        return False
 
 
 def load_director_message(message):
@@ -271,13 +174,6 @@ def find_window_with_activity(scene, activity):
             return window
 
     return {}
-
-
-def get_first_activity_from_scene(scene):
-    windows = scene.get('windows', [])
-    if windows:
-        return windows[0].get('activity', '')
-    return None
 
 
 def get_all_activities_from_scene(scene):
@@ -536,54 +432,6 @@ def build_source_string(topic, message_type, strategy, slot=None, value_min=None
     return ret
 
 
-def check_registration(e):
-    """\
-    Shuts down this ROS node if it is not registered on the master.
-    This will effectively kill the director each time the ROS master is
-    restarted, preventing silent and subtle publishing failure.
-
-    This should cause a shutdown *only* if the master can be contacted and the
-    node is not registered.
-    """
-    import rosnode
-    try:
-        nodes = rosnode.get_node_names()
-    except rosnode.ROSNodeIOException:
-        logger.debug("Could not contact master for registration check")
-        return
-    if rospy.get_name() not in nodes:
-        logger.warning("Node no longer registered, shutting down")
-        rospy.signal_shutdown("Node no longer registered")
-        os.kill(os.getpid(), signal.SIGTERM)
-
-
-def begin_checking_registration(interval=1):
-    """
-    Periodically check the health of this node on the master.
-    """
-    rospy.Timer(rospy.Duration(interval), _check_registration)
-
-
-def next_scene_uri(presentation, scene):
-    """
-    Read two JSON-encoded strings: a Presentation and a Scene.
-    Decode, find the Scene within the Presentation's script,
-    then return the URI for the next Scene in the script.
-    """
-    try:
-        resource_uri = json.loads(scene)['resource_uri']
-        scenes = json.loads(presentation)['scenes']
-        script = [x['resource_uri'] for x in scenes]
-    except KeyError:
-        return None
-
-    try:
-        return script[script.index(resource_uri) + 1]
-    except IndexError:
-        logger.debug("Already at last Scene in this Presentation.")
-        return None
-
-
 def get_message_type_from_string(string):
     """
     Return msg_type module (e.g. GenericMessage) from string like 'interactivespaces_msgs/GenericMessage'
@@ -647,13 +495,6 @@ def dependency_available(server, port, name, timeout=None):
                 logger.info("%s not available because: %s" % (name, serr))
                 rospy.sleep(1)
 
-        except socket.error as err:
-            # catch timeout exception from underlying network library
-            # this one is different from socket.timeout
-            logger.info("%s not yet available - waiting %s secs more" % (name, next_timeout))
-            rospy.sleep(1)
-            if type(err.args) is not tuple or err[0] != errno.ETIMEDOUT:
-                raise
         else:
             s.close()
             logger.info("%s is available" % name)
@@ -795,38 +636,6 @@ def get_nested_slot_value(slot, message):
     return {slot: deserialized_msg}
 
 
-def get_activity_config(scene, activity_name, window_viewport):
-    """
-    Returns configuration for the given activity on the given viewport in the given scene.
-
-    Args:
-        scene (interactivespaces_msgs.msg.GenericMessage)
-        activity_name (str)
-        window_viewport (str)
-
-    Returns:
-        dict: Configuration for the activity.
-        None: Activity not present on this viewport.
-    """
-    import json
-    scene = json.loads(scene.message)
-
-    def is_activity_window(window):
-        return window['activity'] == activity_name and \
-            w['presentation_viewport'] == window_viewport
-
-    try:
-        windows = [w for w in scene['windows'] if is_activity_window(w)]
-        activity_config = windows[0]['activity_config']
-    except KeyError:
-        return None
-    except AttributeError:
-        return None
-    except IndexError:
-        return None
-    return activity_config
-
-
 def check_www_dependency(should_depend, host, port, name, timeout):
     """
     Check if www dependency is available, or raise an exception
@@ -851,28 +660,6 @@ def x_available_or_raise(timeout):
         msg = "X server is not available"
         logger.fatal(msg)
         raise DependencyException(msg)
-
-
-def browser_eligible_for_reuse(current_browser, future_browser):
-    """
-    type current_browser: ManagedAdhocBrowser
-    type future_browser: AdhocBrowser.msg
-
-    Compares two browsers and returns bool telling whether
-    one browser can be updated to the other.
-    It can't be updated if there's a difference in:
-     - cmd args
-     - extensions are different
-     - user agent
-     - binary
-    """
-    future_browser_extensions = [ext.name for ext in future_browser.extensions]
-    future_browser_cmd_args = [arg.argument for arg in future_browser.command_line_args]
-
-    return current_browser.user_agent == future_browser.user_agent and\
-        current_browser.binary == future_browser.binary and\
-        current_browser.extensions == future_browser_extensions and\
-        current_browser.command_line_args == future_browser_cmd_args
 
 
 def get_random_string(N=6, uppercase=True):
@@ -968,47 +755,6 @@ def route_touch_to_viewports(windows, route_touch_key='route_touch'):
         active_touch_routes.append(viewport)
 
     return set(active_touch_routes)
-
-
-def wait_for_pub_sub_connections(network=[], sleep=1, timeout=10, num_connections=1):
-    """
-    iterates over network items (typically publishers and subscribers)
-    to wait for all of them to have at least 1 connection
-    """
-    timeout = timeout
-    actors_names = ','.join([actor.name for actor in network])
-
-    for interval in range(0, timeout):
-        if all_actors_connected(network, num_connections):
-            logger.info("All actors connected - ready to handle initial state")
-            rospy.sleep(1)
-            return True
-        else:
-            logger.info("Waiting for topics (%s) to become connected" % actors_names)
-            rospy.sleep(sleep)
-            timeout -= 1
-
-    actors_names_connections = ','.join([actor.name + ":" + str(actor.get_num_connections()) for actor in network])
-
-    message = "Some publishers and subscribers didnt reach %s connection requirement in %s seconds" % (num_connections, timeout)
-    logger.error(message)
-    raise PublisherSubscriberConnectionsException(message)
-
-
-def all_actors_connected(actors=[], num_connections=1):
-    """
-    Returns True if all actors have at least `num_connections` number of connections.
-
-    Useful with methods that need to check if pub sub network is connected
-    """
-    for actor in actors:
-        logger.info("Actor: %s num connections: %s, limit %s" % (actor.name, actor.get_num_connections(), num_connections))
-        if actor.get_num_connections() < num_connections:
-            return False
-        else:
-            logger.info("Actor: %s reached required number of connections: %s" % (actor.name, num_connections))
-
-    return True
 
 
 def run_with_influx_exception_handler(main, node_name, host='lg-head', port=8094):

@@ -396,8 +396,7 @@ class Processor(object):
         Callback public method for messages flowing on observed topic
 
         """
-        m = "Processor received: '%s'" % msg
-        logger.debug(m)
+        logger.debug("Processor received: '%s'", msg)
 
         try:
             out_msg = self._get_outbound_message(msg)

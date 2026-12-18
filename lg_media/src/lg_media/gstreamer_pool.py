@@ -11,7 +11,6 @@ from lg_msg_defs.msg import ApplicationState
 from lg_msg_defs.srv import MediaAppsInfoResponse
 from lg_common.helpers import get_app_instances_ids
 from lg_common import ManagedApplication, ManagedWindow
-from lg_common.helpers import get_app_instances_to_manage
 from .asset_timing import is_timed_id
 
 
@@ -75,15 +74,6 @@ class ManagedGstreamer(ManagedApplication):
         #    cmd.extend(["-loop", "0"])
         logger.debug("GStreamer POOL: gst_video_sync cmd: %s" % cmd)
         return cmd
-
-    def execute_command(self, command):
-        raise NotImplementedError()
-
-    def change_url(self, url):
-        raise NotImplementedError()
-
-    def update_geometry(self, geometry):
-        raise NotImplementedError()
 
 
 class GstreamerPool(object):

@@ -11,7 +11,6 @@ from lg_msg_defs.msg import ApplicationState
 from lg_msg_defs.srv import MediaAppsInfoResponse
 from lg_common.helpers import get_app_instances_ids
 from lg_common import ManagedApplication, ManagedWindow
-from lg_common.helpers import get_app_instances_to_manage
 from .asset_timing import is_timed_id
 
 
@@ -85,30 +84,6 @@ class ManagedMplayer(ManagedApplication):
         self.set_state(ApplicationState.STOPPED)
         os.unlink(self.fifo_path)
         return True
-
-    def execute_command(self, command):
-        """
-        Execute any command that can set mplayer's internal variable on the fly:
-            http://www.mplayerhq.hu/DOCS/tech/slave.txt and `mplayer -input cmdlist`
-        Remember that not all parameters are settable
-        """
-        with open(self.fifo_path, 'w') as fifo:
-            fifo.write(command + "\n")
-            return True
-
-    def change_url(self, url):
-        """
-        Load another movie using the same instance of mplayer
-        """
-        with open(self.fifo_path, 'w') as fifo:
-            logger.debug("Changing Mplayer %s url to %s" % (self.slug, url))
-            fifo.write('loadfile %s\n' % url)
-
-    def update_geometry(self, geometry):
-        """
-        Unfortunately updating geometry cannot be done from mplayer's instance
-        """
-        pass
 
 
 class MplayerPool(object):

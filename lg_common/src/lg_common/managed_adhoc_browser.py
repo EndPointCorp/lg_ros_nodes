@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 
 import rospy
-import subprocess
 import time
 import json
 
@@ -74,31 +73,7 @@ class ManagedAdhocBrowser(ManagedBrowser):
     def __repr__(self):
         return self.__str__()
 
-    def update_geometry(self, geometry):
-        """
-        Updates the geometry and converges window with new settings
-        """
-        self.window.geometry = geometry
-        self.window.converge()
-
-    def update_url(self, url):
-        """
-        Updates URL of the browser using 'chromium-remote.py' script
-        """
-        try:
-            cmd = 'chromium-remote.py --page-retries=10 --debug-host=localhost --debug-port={} --page-url="{}"'.format(self.debug_port, url)
-            status, output = subprocess.getstatusoutput(cmd)
-            if status == 0:
-                self.url = url
-                logger.debug("Successfully executed URL change command (%s) for browser: %s, old_url: %s, new_url: %s" % (cmd, self.slug, self.url, url))
-                return True
-            else:
-                logger.error("URL change command: %s, returned a status code: %s and output %s" % (cmd, status, output))
-                return False
-        except Exception as e:
-            logger.error("URL change command: %s, returned a status code: %s and output %s because %s" % (cmd, status, output, e))
-            return False
-
     def close(self, delay=None):
         self.set_state(ApplicationState.STOPPED)
         self.clear_tmp_dir()
+        self.close_log_files()

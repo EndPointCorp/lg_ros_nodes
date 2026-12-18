@@ -26,6 +26,7 @@ class ViewsyncRelay:
         self.repeat_addr = repeat_addr
         self.pose_pub = pose_pub
         self.planet_pub = planet_pub
+        self.last_planet = None
         self.last_state = str(int(time.time()))
         self.viewsync_state_file = viewsync_state_file
 
@@ -77,7 +78,10 @@ class ViewsyncRelay:
             pose_msgs (PoseStamped): Pose to be published.
         """
         self.pose_pub.publish(pose_msg)
-        self.planet_pub.publish(planet)
+        # Every datagram carries the planet, but it rarely changes.
+        if planet != self.last_planet:
+            self.planet_pub.publish(planet)
+            self.last_planet = planet
         self.last_state = str(pose_msg.header.stamp.secs)
 
     def get_last_state(self, args):

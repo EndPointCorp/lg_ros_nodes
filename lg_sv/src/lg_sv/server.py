@@ -1,4 +1,5 @@
 import rospy
+import time
 from geometry_msgs.msg import Pose2D, Quaternion, Twist
 from std_msgs.msg import String
 from lg_msg_defs.msg import ApplicationState
@@ -27,13 +28,14 @@ FORWARD_THRESHOLD = 0.2
 BACKWARDS_THRESHOLD = 0.2
 MOVEMENT_REPEAT_DELAY = 0.6
 # TODO figure out some good values here
-COEFFICIENT_LOW = 0.1
-COEFFICIENT_HIGH = 3
 ZOOM_MIN = 40
 ZOOM_MAX = 40
 INITIAL_ZOOM = 40
 # IDLE_TIME_UNTIL_SNAP = 1.25
 SNAP_DURATION = 15.0
+# An unchanged pov is still republished this often, so a freshly loaded
+# browser picks it up without waiting for someone to navigate.
+POV_KEEPALIVE_PERIOD = 1.0
 
 
 def clamp(val, low, high):
@@ -160,6 +162,7 @@ class PanoViewerServer:
         self.location = Pose2D()
         self.pov = Quaternion()
         self.pov.w = INITIAL_ZOOM  # TODO is this alright?
+        self.last_pov_pub_t = 0
         self.panoid = str()
         self.last_twist_msg = Twist()
         self.tilt_method = self.tilt_snappy
@@ -177,10 +180,15 @@ class PanoViewerServer:
     def _tick(self, e):
         if e.last_real is None:
             return
+        # Navigation input is ignored while hidden, so there is nothing to project.
+        if not self.state:
+            return
 
         dt = (e.current_real - e.last_real).to_sec()
 
         npov = self.project_pov(self.last_twist_msg, dt)
+        if npov == self.pov and time.monotonic() - self.last_pov_pub_t < POV_KEEPALIVE_PERIOD:
+            return
         try:
             self.pub_pov(npov)
         except ROSException as error:
@@ -241,6 +249,7 @@ class PanoViewerServer:
         Publishes the new pov after setting the instance variable
         """
         self.pov = pov
+        self.last_pov_pub_t = time.monotonic()
         self.pov_pub.publish(pov)
 
     def handle_pov_msg(self, quaternion):
@@ -437,15 +446,6 @@ class PanoViewerServer:
             return None  # don't update anything
         self.pub_panoid(move_to)
         return True
-
-    def getCoefficient(self):
-        """
-        Find the ratio of time in between nav messages and
-        expected interval. Clamp the result and return.
-        """
-        coefficient = self.time_since_last_nav_msg / self.space_nav_interval
-        coefficient = clamp(coefficient, COEFFICIENT_LOW, COEFFICIENT_HIGH)
-        return coefficient
 
     def handle_soft_relaunch(self, *args, **kwargs):
         """

@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import requests
 import threading
+import time
+import weakref
 
 from lg_common import ManagedApplication, ManagedWindow
 from lg_common.tcp_relay import TCPRelay
@@ -45,12 +47,28 @@ DEFAULT_ARGS = [
 
 
 def set_interval(func, sec):
-    def func_wrapper():
-        set_interval(func, sec)
-        func()
-    t = threading.Timer(sec, func_wrapper)
+    """Call func every sec seconds on a single daemon thread."""
+    def loop():
+        while not rospy.is_shutdown():
+            time.sleep(sec)
+            try:
+                func()
+            except Exception as e:
+                logger.warning("Interval callback %s failed: %s" % (func, e))
+    t = threading.Thread(target=loop, daemon=True)
     t.start()
     return t
+
+
+# Browsers still alive at shutdown get their tmp dirs purged. Held weakly so
+# the shutdown hook itself doesn't keep closed browsers alive.
+_live_browsers = weakref.WeakSet()
+_shutdown_hook_registered = False
+
+
+def _clear_live_tmp_dirs():
+    for browser in list(_live_browsers):
+        browser.clear_tmp_dir()
 
 
 class ManagedBrowser(ManagedApplication):
@@ -214,9 +232,25 @@ class ManagedBrowser(ManagedApplication):
             self.set_aw_snap_timer()
 
         # clean up after thyself
-        rospy.on_shutdown(self.clear_tmp_dir)
+        global _shutdown_hook_registered
+        _live_browsers.add(self)
+        if not _shutdown_hook_registered:
+            rospy.on_shutdown(_clear_live_tmp_dirs)
+            _shutdown_hook_registered = True
 
-        super(ManagedBrowser, self).__init__(cmd=cmd, window=window, stdout=open('/{}/browser.log'.format(self.tmp_dir), 'w'), stderr=open('/{}/browser_error.log'.format(self.tmp_dir), 'w'))
+        self.log_files = (
+            open('/{}/browser.log'.format(self.tmp_dir), 'w'),
+            open('/{}/browser_error.log'.format(self.tmp_dir), 'w'),
+        )
+        super(ManagedBrowser, self).__init__(cmd=cmd, window=window, stdout=self.log_files[0], stderr=self.log_files[1])
+
+    def close(self):
+        super(ManagedBrowser, self).close()
+        self.close_log_files()
+
+    def close_log_files(self):
+        for f in self.log_files:
+            f.close()
 
     def post_init(self):
         super(ManagedBrowser, self).post_init()
@@ -320,7 +354,7 @@ class ManagedBrowser(ManagedApplication):
 
     def list_pages_available_for_debug(self):
         debug_url = 'http://localhost:{}/json/list'.format(self.debug_port)
-        return requests.get(debug_url).json()
+        return requests.get(debug_url, timeout=2).json()
 
     def set_aw_snap_timer(self):
         self.aw_snap_interval = set_interval(self.check_alive_and_reload, 1)
