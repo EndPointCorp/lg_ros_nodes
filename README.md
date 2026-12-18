@@ -181,10 +181,23 @@ broker; nothing in this path reaches the production broker.
 
 ### Full suite, with ROS
 
-The rostest-driven online tests still need a real ROS toolchain.
-`scripts/test_docker.sh` builds the image from the repo `Dockerfile` and runs
-`scripts/test_runner.py` (nosetests, rostests, pycodestyle, cppcheck, eslint)
-inside it. That is what CI runs; expect a multi-gigabyte image build.
+The rostest-driven online tests still need a real ROS toolchain. CI builds the
+image from the repo `Dockerfile` and runs `scripts/run_tests.sh` inside it:
+catkin's registered tests (nosetests and rostests), pycodestyle, cppcheck and
+eslint. It runs on every pull request and every push to `master`, as the GitHub
+Actions workflow in `.github/workflows/tests.yml`.
+
+To run the same thing locally (a 5-6 GB image):
+
+```shell
+docker build -t lg_ros_nodes:ci .
+docker run --rm -u 0 lg_ros_nodes:ci /src/lg_ros_nodes/scripts/run_tests.sh
+docker rmi lg_ros_nodes:ci
+```
+
+The build also leaves about as much again in Docker's build cache.
+`scripts/test_docker.sh` builds the same image but opens a shell in it rather
+than running the tests.
 
 ## Making new release
 
