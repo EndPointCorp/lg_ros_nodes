@@ -1,4 +1,5 @@
 import rospy
+import time
 from geometry_msgs.msg import Pose2D, Quaternion, Twist
 from std_msgs.msg import String
 from lg_msg_defs.msg import ApplicationState
@@ -186,7 +187,7 @@ class PanoViewerServer:
         dt = (e.current_real - e.last_real).to_sec()
 
         npov = self.project_pov(self.last_twist_msg, dt)
-        if npov == self.pov and rospy.get_time() - self.last_pov_pub_t < POV_KEEPALIVE_PERIOD:
+        if npov == self.pov and time.monotonic() - self.last_pov_pub_t < POV_KEEPALIVE_PERIOD:
             return
         try:
             self.pub_pov(npov)
@@ -248,7 +249,7 @@ class PanoViewerServer:
         Publishes the new pov after setting the instance variable
         """
         self.pov = pov
-        self.last_pov_pub_t = rospy.get_time()
+        self.last_pov_pub_t = time.monotonic()
         self.pov_pub.publish(pov)
 
     def handle_pov_msg(self, quaternion):
