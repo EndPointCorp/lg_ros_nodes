@@ -163,6 +163,12 @@ class ManagedBrowser(ManagedApplication):
         args = list(map(consume_kwarg, iter(kwargs.items())))
         cmd.extend(args)
 
+        env = None
+        if rospy.get_param('~renderer_accessibility', False):
+            # Enable Chromium's AT-SPI bridge and the renderer accessibility tree in kiosk.
+            env = dict(os.environ, ACCESSIBILITY_ENABLED='1')
+            cmd.append('--force-renderer-accessibility=complete')
+
         try:
             headers_response = requests.get('http://lg-head/lg/api_headers.html', timeout=5)
             headers_response.raise_for_status()
@@ -216,7 +222,13 @@ class ManagedBrowser(ManagedApplication):
         # clean up after thyself
         rospy.on_shutdown(self.clear_tmp_dir)
 
-        super(ManagedBrowser, self).__init__(cmd=cmd, window=window, stdout=open('/{}/browser.log'.format(self.tmp_dir), 'w'), stderr=open('/{}/browser_error.log'.format(self.tmp_dir), 'w'))
+        super(ManagedBrowser, self).__init__(
+            cmd=cmd,
+            window=window,
+            env=env,
+            stdout=open('/{}/browser.log'.format(self.tmp_dir), 'w'),
+            stderr=open('/{}/browser_error.log'.format(self.tmp_dir), 'w'),
+        )
 
     def post_init(self):
         super(ManagedBrowser, self).post_init()
