@@ -6,6 +6,10 @@ import os
 from pathlib import Path
 import requests
 import threading
+import base64
+import json
+import struct
+from urllib.parse import urlparse
 
 from lg_common import ManagedApplication, ManagedWindow
 from lg_common.tcp_relay import TCPRelay
@@ -17,6 +21,7 @@ from lg_common.logger import get_logger
 logger = get_logger('managed_browser')
 
 DEFAULT_BINARY = '/usr/bin/google-chrome'
+DEBUG_TIMEOUT = 2
 DEFAULT_ARGS = [
     '--no-first-run',
     '--no-sandbox',
@@ -163,28 +168,7 @@ class ManagedBrowser(ManagedApplication):
         args = list(map(consume_kwarg, iter(kwargs.items())))
         cmd.extend(args)
 
-        try:
-            headers_response = requests.get('http://lg-head/lg/api_headers.html', timeout=5)
-            headers_response.raise_for_status()
-            api_configs = headers_response.json()
-            if not isinstance(api_configs, list):
-                api_configs = [api_configs]
-            for api_config in api_configs:
-                match_pattern = api_config.get('match', '')
-                api_url = api_config.get('api_url', '')
-                api_headers = api_config.get('headers', {})
-                if match_pattern and api_url and match_pattern in url:
-                    response = requests.get(api_url, headers=api_headers, timeout=5, verify=False)
-                    response.raise_for_status()
-                    api_token = response.json()['token']
-                    if api_token:
-                        separator = '&' if '?' in url else '?'
-                        url = f'{url}{separator}token={api_token}'
-                    else:
-                        logger.warning(f"Empty token from api_url {api_url}")
-                    break
-        except Exception as e:
-            logger.info(f"API headers check: {e}")
+        url = self.with_api_token(url)
 
         if app:
             cmd.append('--app={}'.format(url))
@@ -217,6 +201,81 @@ class ManagedBrowser(ManagedApplication):
         rospy.on_shutdown(self.clear_tmp_dir)
 
         super(ManagedBrowser, self).__init__(cmd=cmd, window=window, stdout=open('/{}/browser.log'.format(self.tmp_dir), 'w'), stderr=open('/{}/browser_error.log'.format(self.tmp_dir), 'w'))
+
+    @staticmethod
+    def with_api_token(url):
+        """
+        Returns the url with the token of its API added, for the sites the head node lists.
+        """
+        try:
+            headers_response = requests.get('http://lg-head/lg/api_headers.html', timeout=5)
+            headers_response.raise_for_status()
+            api_configs = headers_response.json()
+            if not isinstance(api_configs, list):
+                api_configs = [api_configs]
+            for api_config in api_configs:
+                match_pattern = api_config.get('match', '')
+                api_url = api_config.get('api_url', '')
+                api_headers = api_config.get('headers', {})
+                if match_pattern and api_url and match_pattern in url:
+                    response = requests.get(api_url, headers=api_headers, timeout=5, verify=False)
+                    response.raise_for_status()
+                    api_token = response.json()['token']
+                    if api_token:
+                        separator = '&' if '?' in url else '?'
+                        url = f'{url}{separator}token={api_token}'
+                    else:
+                        logger.warning(f"Empty token from api_url {api_url}")
+                    break
+        except Exception as e:
+            logger.info(f"API headers check: {e}")
+        return url
+
+    def debug_pages(self):
+        """
+        The pages of the running browser, as its debugging port lists them.
+        """
+        targets = requests.get('http://localhost:{}/json/list'.format(self.debug_port), timeout=DEBUG_TIMEOUT).json()
+        return [t for t in targets if t.get('type') == 'page']
+
+    def open_url(self, url):
+        """
+        Shows url in the page the running browser has open.
+        """
+        page = self.debug_pages()[0]
+        self._debug_command(page['webSocketDebuggerUrl'], 'Page.navigate', {'url': self.with_api_token(url)})
+
+    @staticmethod
+    def _debug_command(ws_url, method, params):
+        """
+        Sends one command to a page of the browser over its debugging websocket.
+        """
+        target = urlparse(ws_url)
+        payload = json.dumps({'id': 1, 'method': method, 'params': params}).encode('utf-8')
+        if len(payload) < 126:
+            head = bytes([0x81, 0x80 | len(payload)])
+        elif len(payload) < 65536:
+            head = bytes([0x81, 0x80 | 126]) + struct.pack('!H', len(payload))
+        else:
+            head = bytes([0x81, 0x80 | 127]) + struct.pack('!Q', len(payload))
+        mask = os.urandom(4)
+        frame = head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        with socket.create_connection((target.hostname, target.port), timeout=DEBUG_TIMEOUT) as sock:
+            sock.sendall((
+                'GET {} HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                'Sec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\n\r\n'
+            ).format(target.path, target.netloc, base64.b64encode(os.urandom(16)).decode()).encode())
+            reply = b''
+            while b'\r\n\r\n' not in reply:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                reply += chunk
+            if b' 101 ' not in reply.split(b'\r\n', 1)[0]:
+                raise IOError('the browser refused the debugging connection')
+            sock.sendall(frame)
+            # the browser has taken the command once it answers
+            sock.recv(4096)
 
     def post_init(self):
         super(ManagedBrowser, self).post_init()
