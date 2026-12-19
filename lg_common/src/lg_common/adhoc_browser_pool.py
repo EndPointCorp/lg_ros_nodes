@@ -20,6 +20,10 @@ from urllib.parse import urlencode
 from lg_common.logger import get_logger
 logger = get_logger('adhoc_browser_pool')
 
+SPARE_WIDTH = 1080
+SPARE_HEIGHT = 1080
+SPARE_DELAY = 3.0
+
 
 class AdhocBrowserPool():
     """
@@ -62,6 +66,16 @@ class AdhocBrowserPool():
         self.log_level = rospy.get_param('/logging/level', 0)
         self.rosbridge_port = rospy.get_param('~rosbridge_port', 9090)
         self.rosbridge_secure = rospy.get_param('~rosbridge_secure', False)
+
+        # A spare browser is started ahead of the scene that needs it, and kept off the
+        # screen. A scene's page opens in it at once, where a new browser takes a second to start.
+        self.spare_browsers = int(rospy.get_param('~spare_browsers', 1))
+        self.spare = None
+        self.spare_lock = threading.Lock()
+        self.spares_started = 0
+        self.spare_width = SPARE_WIDTH
+        self.spare_height = SPARE_HEIGHT
+        self._prepare_spare()
 
     def _get_lg_common_extensions_root(self):
         """
@@ -257,6 +271,64 @@ class AdhocBrowserPool():
 
         return None
 
+    def _prepare_spare(self, delay=0):
+        """
+        Starts the spare browser after delay seconds. A browser that starts takes the
+        processor away from the scene that is just coming up, so the next spare waits.
+        """
+        if self.spare_browsers > 0:
+            timer = threading.Timer(delay, self._start_spare)
+            timer.daemon = True
+            timer.start()
+
+    def _start_spare(self):
+        """
+        Starts the spare browser, unless there is one. It has what a scene's browser gets
+        when the scene asks for nothing special.
+        """
+        with self.spare_lock:
+            if self.spare is not None:
+                return
+            self.spares_started += 1
+            uid = 'spare{}'.format(self.spares_started)
+            plain = AdhocBrowser()
+            plain.version = 'stable'
+            try:
+                spare = ManagedAdhocBrowser(geometry=WindowGeometry(x=0, y=0, width=self.spare_width,
+                                                                    height=self.spare_height),
+                                            log_level=self.log_level,
+                                            slug=self.viewport_name + "_" + uid,
+                                            extensions=self._get_browser_extensions(plain, ['current_url']),
+                                            binary=self._get_browser_binary(plain),
+                                            url='about:blank',
+                                            uid=uid,
+                                            layer=ManagedWindow.LAYER_ABOVE)
+                spare.park()
+                self.spare = spare
+            except Exception:
+                logger.exception("Could not start a spare browser")
+
+    def _take_spare(self, new_browser, extensions, command_line_args, default_args_removal, binary):
+        """
+        Returns the spare browser if it can stand in for the browser a scene asks for,
+        which then is no longer the spare. Returns None otherwise.
+        """
+        special = (new_browser.preload or new_browser.custom_preload_event or new_browser.user_agent
+                   or new_browser.user_data_dir or new_browser.allowed_urls or not new_browser.kiosk
+                   or command_line_args or default_args_removal)
+        if special:
+            return None
+        with self.spare_lock:
+            spare = self.spare
+            if spare is None or binary != spare.binary:
+                return None
+            if [e for e in extensions if os.path.isdir(e)] != spare.extensions:
+                return None
+            if not spare.is_warm():
+                return None
+            self.spare = None
+            return spare
+
     def _create_browser(self, new_browser_pool_id, new_browser, initial_state=None):
         """
         Accept AdhocBrowser message and an id.
@@ -329,6 +401,23 @@ class AdhocBrowserPool():
             "Creating new browser %s with id %s and url %s" %
             (new_browser, new_browser_pool_id, new_browser.url)
         )
+        spare = None if initial_state else self._take_spare(new_browser, extensions, command_line_args,
+                                                            default_args_removal, binary)
+        if spare is not None:
+            try:
+                spare.show(new_browser_pool_id, new_browser.url, geometry, scene_slug=new_browser.scene_slug)
+            except Exception:
+                logger.exception("The spare browser did not take %s, starting a new one" % new_browser.url)
+                spare.close()
+                spare = None
+            # a window of the size it will be shown at needs no resize, which costs a browser a quarter second
+            self.spare_width, self.spare_height = geometry.width, geometry.height
+            self._prepare_spare(SPARE_DELAY)
+        if spare is not None:
+            self.browsers[new_browser_pool_id] = spare
+            self.browsers_info[new_browser_pool_id] = browser_info
+            return True
+
         managed_adhoc_browser = ManagedAdhocBrowser(geometry=geometry,
                                                     log_level=self.log_level,
                                                     slug=self.viewport_name + "_" + new_browser_pool_id,
