@@ -528,9 +528,7 @@ class AdhocBrowserPool():
         Accepts a list of browser ids to destroy (kill and remove)
         """
         logger.debug("Browsers to remove = %s" % (ids))
-        for browser_pool_id in ids:
-            logger.debug("Removing browser id %s" % browser_pool_id)
-            self._remove_browser(browser_pool_id)
+        self._in_parallel([(self._remove_browser, (browser_pool_id,)) for browser_pool_id in ids])
 
     def _get_all_preloadable_instances(self, data):
         """
@@ -703,17 +701,39 @@ class AdhocBrowserPool():
         Accepts a set of ids to create and incoming_browsers that contain
         browsers with these ids.
         """
+        calls = []
         for browser_pool_id in ids_to_create:
             logger.debug("Creating browser %s with preload flag: %s" % (browser_pool_id, incoming_browsers[browser_pool_id].preload))
             if incoming_browsers[browser_pool_id].preload:
-                self._create_browser(browser_pool_id,
-                                     incoming_browsers[browser_pool_id],
-                                     ApplicationState.STARTED)
+                calls.append((self._create_browser, (browser_pool_id,
+                                                     incoming_browsers[browser_pool_id],
+                                                     ApplicationState.STARTED)))
             else:
-                self._create_browser(browser_pool_id,
-                                     incoming_browsers[browser_pool_id])
+                calls.append((self._create_browser, (browser_pool_id,
+                                                     incoming_browsers[browser_pool_id])))
+        self._in_parallel(calls)
 
         return True
+
+    def _in_parallel(self, calls):
+        """
+        Runs every (function, arguments) of calls at the same time and returns when all are done:
+        a scene's browsers come and go together, not one after the other.
+        """
+        def run(function, args):
+            try:
+                function(*args)
+            except Exception:
+                logger.exception("%s%s failed" % (function.__name__, args[:1]))
+
+        if len(calls) == 1:
+            run(*calls[0])
+            return
+        threads = [threading.Thread(target=run, args=call) for call in calls]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
 
     def handle_soft_relaunch(self, *args, **kwargs):
         # iterate over all browsers and call the handle_soft_relaunch

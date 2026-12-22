@@ -14,7 +14,7 @@ logger = get_logger('managed_window')
 
 WM_TIMEOUT = 2.0
 OFF_SCREEN = -20000
-OFF_SCREEN_TIMEOUT = 0.25
+OFF_SCREEN_TIMEOUT = 1.0
 OFF_SCREEN_SETTLE = 0.04
 
 

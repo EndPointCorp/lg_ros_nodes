@@ -120,6 +120,28 @@ class TestAdhocBrowserPoolSpares(unittest.TestCase):
         self.assertEqual(ApplicationState.VISIBLE, started[0].state)
         self.assertEqual([], pool.spares)
 
+    def test_scene_browsers_are_removed_together(self):
+        pool = self.make_pool(2)
+        self.create(pool, [scene_browser(), scene_browser(), scene_browser()])
+        browsers = list(pool.browsers.values())
+        pool._destroy_browsers_ids(list(pool.browsers))
+        self.assertTrue(all(browser.closed for browser in browsers))
+        self.assertEqual({}, pool.browsers)
+        self.assertEqual({}, pool.browsers_info)
+
+    def test_one_browser_failing_to_start_leaves_the_others(self):
+        pool = self.make_pool(0)
+        calls = []
+
+        def start(uid, browser, initial_state=None):
+            calls.append(uid)
+            if uid == 'browser1':
+                raise IOError('no such binary')
+
+        with patch.object(pool, '_create_browser', new=start):
+            self.create(pool, [scene_browser(), scene_browser(), scene_browser()])
+        self.assertCountEqual(['browser0', 'browser1', 'browser2'], calls)
+
     def test_spares_come_back_after_a_scene_used_them(self):
         pool = self.make_pool(2)
         self.create(pool, [scene_browser(), scene_browser(), scene_browser()])
