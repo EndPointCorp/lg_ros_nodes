@@ -78,6 +78,7 @@ class AdhocBrowserPool():
         self.spares_started = 0
         self.spare_width = SPARE_WIDTH
         self.spare_height = SPARE_HEIGHT
+        rospy.on_shutdown(self._close_spares)
         self._prepare_spares()
 
     def _get_lg_common_extensions_root(self):
@@ -291,16 +292,26 @@ class AdhocBrowserPool():
         with self.spare_fill_lock:
             while True:
                 with self.spare_lock:
-                    if len(self.spares) >= self.spare_browsers:
+                    if rospy.is_shutdown() or len(self.spares) >= self.spare_browsers:
                         return
                     self.spares_started += 1
-                    uid = 'spare{}'.format(self.spares_started)
+                    # the process id keeps two pools of one viewport on a machine out of each other's browser
+                    uid = 'spare{}x{}'.format(os.getpid(), self.spares_started)
                     geometry = WindowGeometry(x=0, y=0, width=self.spare_width, height=self.spare_height)
                 spare = self._start_spare(uid, geometry)
                 if spare is None:
                     return
                 with self.spare_lock:
+                    if rospy.is_shutdown():
+                        spare.close()
+                        return
                     self.spares.append(spare)
+
+    def _close_spares(self):
+        with self.spare_lock:
+            spares, self.spares = self.spares, []
+        for spare in spares:
+            spare.close()
 
     def _start_spare(self, uid, geometry):
         """
@@ -324,8 +335,9 @@ class AdhocBrowserPool():
             return None
         deadline = time.monotonic() + SPARE_START_TIMEOUT
         while not spare.is_warm():
-            if time.monotonic() > deadline:
-                logger.error("Spare browser %s did not come up in %s s" % (uid, SPARE_START_TIMEOUT))
+            if rospy.is_shutdown() or time.monotonic() > deadline:
+                if not rospy.is_shutdown():
+                    logger.error("Spare browser %s did not come up in %s s" % (uid, SPARE_START_TIMEOUT))
                 spare.close()
                 return None
             time.sleep(0.1)

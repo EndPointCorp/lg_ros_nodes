@@ -66,6 +66,8 @@ def scene_browser(url='http://example.com/', width=800, height=600, **attrs):
 
 
 class TestAdhocBrowserPoolSpares(unittest.TestCase):
+    shutdown = False
+
     def make_pool(self, spares):
         """
         A pool with its spare browsers started, as it is some seconds after its node came up.
@@ -74,6 +76,8 @@ class TestAdhocBrowserPoolSpares(unittest.TestCase):
         patches = [
             patch.object(adhoc_browser_pool.rospy, 'get_param',
                          side_effect=lambda name, default=None: params.get(name, default)),
+            patch.object(adhoc_browser_pool.rospy, 'is_shutdown', side_effect=lambda: self.shutdown),
+            patch.object(adhoc_browser_pool.rospy, 'on_shutdown'),
             patch.object(adhoc_browser_pool, 'ManagedAdhocBrowser', FakeBrowser),
             patch.object(AdhocBrowserPool, '_init_service'),
             # the pool refills on a timer: the tests do it when they mean to
@@ -149,6 +153,24 @@ class TestAdhocBrowserPoolSpares(unittest.TestCase):
         self.assertEqual(2, len(pool.spares))
         self.assertTrue(all(spare.parked and not spare.shown for spare in pool.spares))
         self.assertEqual(3, len(pool.browsers))
+
+    def test_no_spare_is_started_once_the_node_shuts_down(self):
+        pool = self.make_pool(2)
+        spares = list(pool.spares)
+        self.shutdown = True
+        pool._close_spares()
+        self.assertTrue(all(spare.closed for spare in spares))
+        pool._fill_spares()
+        self.assertEqual([], pool.spares)
+        self.assertEqual(2, len(FakeBrowser.made))
+
+    def test_spares_of_two_pools_on_a_viewport_have_their_own_names(self):
+        pool = self.make_pool(1)
+        with patch.object(adhoc_browser_pool.os, 'getpid', return_value=adhoc_browser_pool.os.getpid() + 1):
+            pool.spares = []
+            pool.spares_started = 0
+            pool._fill_spares()
+        self.assertEqual(2, len(set(browser.id for browser in FakeBrowser.made)))
 
     def test_no_spares_starts_every_browser(self):
         pool = self.make_pool(0)
