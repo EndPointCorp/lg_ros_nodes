@@ -22,6 +22,7 @@ logger = get_logger('managed_browser')
 
 DEFAULT_BINARY = '/usr/bin/google-chrome'
 DEBUG_TIMEOUT = 2
+DEBUG_REPLY_WAIT = 0.1
 DEFAULT_ARGS = [
     '--no-first-run',
     '--no-sandbox',
@@ -274,8 +275,12 @@ class ManagedBrowser(ManagedApplication):
             if b' 101 ' not in reply.split(b'\r\n', 1)[0]:
                 raise IOError('the browser refused the debugging connection')
             sock.sendall(frame)
-            # the browser has taken the command once it answers
-            sock.recv(4096)
+            # The browser answers once the page's server has: that is not waited for.
+            sock.settimeout(DEBUG_REPLY_WAIT)
+            try:
+                sock.recv(4096)
+            except socket.timeout:
+                pass
 
     def post_init(self):
         super(ManagedBrowser, self).post_init()
