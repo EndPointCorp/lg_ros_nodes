@@ -20,6 +20,12 @@ from urllib.parse import urlencode
 from lg_common.logger import get_logger
 logger = get_logger('adhoc_browser_pool')
 
+SPARE_WIDTH = 1080
+SPARE_HEIGHT = 1080
+SPARE_DELAY = 3.0
+SPARE_START_TIMEOUT = 20.0
+SPARE_BROWSERS = 4
+
 
 class AdhocBrowserPool():
     """
@@ -62,6 +68,18 @@ class AdhocBrowserPool():
         self.log_level = rospy.get_param('/logging/level', 0)
         self.rosbridge_port = rospy.get_param('~rosbridge_port', 9090)
         self.rosbridge_secure = rospy.get_param('~rosbridge_secure', False)
+
+        # Spare browsers are started ahead of the scene that needs them, and kept off the
+        # screen. A scene's page opens in one at once, where a new browser takes a second to start.
+        self.spare_browsers = int(rospy.get_param('~spare_browsers', SPARE_BROWSERS))
+        self.spares = []
+        self.spare_lock = threading.Lock()
+        self.spare_fill_lock = threading.Lock()
+        self.spares_started = 0
+        self.spare_width = SPARE_WIDTH
+        self.spare_height = SPARE_HEIGHT
+        rospy.on_shutdown(self._close_spares)
+        self._prepare_spares()
 
     def _get_lg_common_extensions_root(self):
         """
@@ -257,6 +275,96 @@ class AdhocBrowserPool():
 
         return None
 
+    def _prepare_spares(self, delay=0):
+        """
+        Brings the spare browsers back to their number after delay seconds. A browser that
+        starts takes the processor away from the scene that is just coming up, so they wait.
+        """
+        if self.spare_browsers > 0:
+            timer = threading.Timer(delay, self._fill_spares)
+            timer.daemon = True
+            timer.start()
+
+    def _fill_spares(self):
+        """
+        Starts spare browsers until there are spare_browsers of them, one after the other.
+        """
+        with self.spare_fill_lock:
+            while True:
+                with self.spare_lock:
+                    if rospy.is_shutdown() or len(self.spares) >= self.spare_browsers:
+                        return
+                    self.spares_started += 1
+                    # the process id keeps two pools of one viewport on a machine out of each other's browser
+                    uid = 'spare{}x{}'.format(os.getpid(), self.spares_started)
+                    geometry = WindowGeometry(x=0, y=0, width=self.spare_width, height=self.spare_height)
+                spare = self._start_spare(uid, geometry)
+                if spare is None:
+                    return
+                with self.spare_lock:
+                    if rospy.is_shutdown():
+                        spare.close()
+                        return
+                    self.spares.append(spare)
+
+    def _close_spares(self):
+        with self.spare_lock:
+            spares, self.spares = self.spares, []
+        for spare in spares:
+            spare.close()
+
+    def _start_spare(self, uid, geometry):
+        """
+        Returns a new parked browser once it can take a page, or None if it did not come up.
+        It has what a scene's browser gets when the scene asks for nothing special.
+        """
+        plain = AdhocBrowser()
+        plain.version = 'stable'
+        try:
+            spare = ManagedAdhocBrowser(geometry=geometry,
+                                        log_level=self.log_level,
+                                        slug=self.viewport_name + "_" + uid,
+                                        extensions=self._get_browser_extensions(plain, ['current_url']),
+                                        binary=self._get_browser_binary(plain),
+                                        url='about:blank',
+                                        uid=uid,
+                                        layer=ManagedWindow.LAYER_ABOVE)
+            spare.park()
+        except Exception:
+            logger.exception("Could not start a spare browser")
+            return None
+        deadline = time.monotonic() + SPARE_START_TIMEOUT
+        while not spare.is_warm():
+            if rospy.is_shutdown() or time.monotonic() > deadline:
+                if not rospy.is_shutdown():
+                    logger.error("Spare browser %s did not come up in %s s" % (uid, SPARE_START_TIMEOUT))
+                spare.close()
+                return None
+            time.sleep(0.1)
+        return spare
+
+    def _take_spare(self, new_browser, geometry, extensions, command_line_args, default_args_removal, binary):
+        """
+        Returns a spare browser that can stand in for the browser a scene asks for, which
+        then is no longer a spare. Returns None if the scene's browser has to be started:
+        it asks for something a spare does not have, or the spares are used up.
+        """
+        special = (new_browser.preload or new_browser.custom_preload_event or new_browser.user_agent
+                   or new_browser.user_data_dir or new_browser.allowed_urls or not new_browser.kiosk
+                   or command_line_args or default_args_removal)
+        if special:
+            return None
+        extensions = [e for e in extensions if os.path.isdir(e)]
+        with self.spare_lock:
+            fitting = [spare for spare in self.spares
+                       if spare.binary == binary and spare.extensions == extensions and spare.is_warm()]
+            if not fitting:
+                return None
+            # a window of the size it will be shown at needs no resize, which costs a browser a quarter second
+            fitting.sort(key=lambda spare: (spare.geometry.width, spare.geometry.height) != (geometry.width, geometry.height))
+            self.spares.remove(fitting[0])
+            return fitting[0]
+
     def _create_browser(self, new_browser_pool_id, new_browser, initial_state=None):
         """
         Accept AdhocBrowser message and an id.
@@ -329,6 +437,23 @@ class AdhocBrowserPool():
             "Creating new browser %s with id %s and url %s" %
             (new_browser, new_browser_pool_id, new_browser.url)
         )
+        spare = None if initial_state else self._take_spare(new_browser, geometry, extensions, command_line_args,
+                                                            default_args_removal, binary)
+        if spare is not None:
+            try:
+                spare.show(new_browser_pool_id, new_browser.url, geometry, scene_slug=new_browser.scene_slug)
+            except Exception:
+                logger.exception("The spare browser did not take %s, starting a new one" % new_browser.url)
+                spare.close()
+                spare = None
+            self.spare_width, self.spare_height = geometry.width, geometry.height
+        if not initial_state:
+            self._prepare_spares(SPARE_DELAY)
+        if spare is not None:
+            self.browsers[new_browser_pool_id] = spare
+            self.browsers_info[new_browser_pool_id] = browser_info
+            return True
+
         managed_adhoc_browser = ManagedAdhocBrowser(geometry=geometry,
                                                     log_level=self.log_level,
                                                     slug=self.viewport_name + "_" + new_browser_pool_id,
@@ -415,9 +540,7 @@ class AdhocBrowserPool():
         Accepts a list of browser ids to destroy (kill and remove)
         """
         logger.debug("Browsers to remove = %s" % (ids))
-        for browser_pool_id in ids:
-            logger.debug("Removing browser id %s" % browser_pool_id)
-            self._remove_browser(browser_pool_id)
+        self._in_parallel([(self._remove_browser, (browser_pool_id,)) for browser_pool_id in ids])
 
     def _get_all_preloadable_instances(self, data):
         """
@@ -590,17 +713,39 @@ class AdhocBrowserPool():
         Accepts a set of ids to create and incoming_browsers that contain
         browsers with these ids.
         """
+        calls = []
         for browser_pool_id in ids_to_create:
             logger.debug("Creating browser %s with preload flag: %s" % (browser_pool_id, incoming_browsers[browser_pool_id].preload))
             if incoming_browsers[browser_pool_id].preload:
-                self._create_browser(browser_pool_id,
-                                     incoming_browsers[browser_pool_id],
-                                     ApplicationState.STARTED)
+                calls.append((self._create_browser, (browser_pool_id,
+                                                     incoming_browsers[browser_pool_id],
+                                                     ApplicationState.STARTED)))
             else:
-                self._create_browser(browser_pool_id,
-                                     incoming_browsers[browser_pool_id])
+                calls.append((self._create_browser, (browser_pool_id,
+                                                     incoming_browsers[browser_pool_id])))
+        self._in_parallel(calls)
 
         return True
+
+    def _in_parallel(self, calls):
+        """
+        Runs every (function, arguments) of calls at the same time and returns when all are done:
+        a scene's browsers come and go together, not one after the other.
+        """
+        def run(function, args):
+            try:
+                function(*args)
+            except Exception:
+                logger.exception("%s%s failed" % (function.__name__, args[:1]))
+
+        if len(calls) == 1:
+            run(*calls[0])
+            return
+        threads = [threading.Thread(target=run, args=call) for call in calls]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
 
     def handle_soft_relaunch(self, *args, **kwargs):
         # iterate over all browsers and call the handle_soft_relaunch
