@@ -36,6 +36,7 @@ Provides a browser pool for running and managing chrome browser instances with s
 * `~depend_on_rosbridge` [bool] - wait for rosbridge to answer before launching. Default: `true`
 * `~hide_delay` [float] - seconds to wait after unhiding a scene's browsers before hiding the preloaded ones they replace. Default: `0.5`
 * `~destroy_delay` [float] - further seconds to wait after hiding those old browsers before destroying them. Default: `2`
+* `~spare_browsers` [int] - browsers kept started and off the screen, ready to show a scene's page at once. A page beyond them starts a browser as before, which takes a second or more. Each idle one holds about 180 MB of memory. `0` turns them off. Default: `4`
 
     ```json
     {
