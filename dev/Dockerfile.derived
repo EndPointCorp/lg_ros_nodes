@@ -3,53 +3,39 @@
 #
 # The upstream build (lg_version/docker/Dockerfile.*) does, for lg_ros_nodes:
 #   1. COPY each ROS package into /catkin/src
-#   2. rospy_to_vpros    -> rewrite ROS imports to the visionport vpros shim
-#   3. roslib_to_vpbridge
-#   4. transform_ros_pkg -> install into /opt/visionport/lib/python3/site-packages
-#   5. apt-get install $(cat /catkin/src/*/sys.deps)
-#   6. refresh /home/lg/python_scripts from lg_earth
+#   2. rospy_to_vpros, roslib_to_vpbridge, transform_ros_pkg -> install into
+#      /opt/visionport/lib/python3/site-packages
+#   3. apt-get install $(cat /catkin/src/*/sys.deps)
+#   4. refresh /home/lg/python_scripts from lg_earth
 # Everything else in the image (chrome, google earth, visionport/vpext wheels,
 # vpbridge.js, lg_cesium, lg_pannellum, lg_unity) is unchanged, so we inherit it
 # from BASE instead of rebuilding it. That also means this needs no GitLab
 # CI_JOB_TOKEN and no access to the private repos.
 #
 # The transpiler used is the one already installed in BASE, i.e. exactly the
-# visionport_library version that BASE's manifest pinned.
+# visionport_library version that BASE's manifest pinned. convert.py runs it,
+# and writes only files that differ from BASE, so the layer is as small as the
+# change and quick to push to and pull on a display node.
 
 ARG BASE=lg-head:5000/lg_ros_nonfree:lg
 FROM ${BASE}
 
 USER root
 
-# untranspiled ROS-dialect source straight from the working tree
-COPY src/ /rebuild/src/
-
-RUN set -eux; \
-    cat /catkin/src/*/sys.deps | sort -u > /rebuild/sysdeps.before; \
-    cd /rebuild/src; \
-    for d in */; do python3 -m visionport.vpros.scripts.rospy_to_vpros    "$d"; done; \
-    for d in */; do python3 -m visionport.vpros.scripts.roslib_to_vpbridge "$d"; done; \
-    for d in */; do \
-        [ -f "$d/package.xml" ] || { echo "skip (no package.xml): $d"; continue; }; \
-        python3 -m visionport.vpros.scripts.transform_ros_pkg "$d" /opt/visionport/lib/python3/site-packages; \
-    done
-
-# keep /catkin/src in sync: it is what sys.deps, lg_earth/python_scripts and
-# anything reading package data at runtime are resolved from.
-RUN set -eux; \
-    cd /rebuild/src; \
-    for d in */; do p="${d%/}"; rm -rf "/catkin/src/$p"; cp -a "$p" "/catkin/src/$p"; done; \
-    cat /catkin/src/*/sys.deps | sort -u > /rebuild/sysdeps.after; \
-    if ! diff -q /rebuild/sysdeps.before /rebuild/sysdeps.after >/dev/null; then \
-        echo "sys.deps changed -- installing:"; diff /rebuild/sysdeps.before /rebuild/sysdeps.after || true; \
-        apt-get update \
-        && apt-get install -y --no-install-recommends $(cat /catkin/src/*/sys.deps) \
-        && rm -rf /var/lib/apt/lists/*; \
-    else echo "sys.deps unchanged"; fi; \
-    if [ -n "$(ls -A /catkin/src/lg_earth/python_scripts 2>/dev/null)" ]; then \
+# The sources are only mounted, so they add no layer of their own.
+RUN --mount=type=bind,source=.,target=/ctx --mount=type=tmpfs,target=/tmp \
+    python3 /ctx/convert.py --src /ctx/src --out /tmp/out \
+ && if [ -n "$(ls -A /catkin/src/lg_earth/python_scripts 2>/dev/null)" ]; then \
         install -o lg -g lg -m 755 /catkin/src/lg_earth/python_scripts/* /home/lg/python_scripts/; \
-    fi; \
-    rm -rf /rebuild
+    fi \
+ && dpkg-query -W -f='${db:Status-Status} ${Package}\n' | sed -n 's/^installed //p' | LC_ALL=C sort -u > /tmp/out/installed \
+ && LC_ALL=C comm -23 /tmp/out/sysdeps.new /tmp/out/installed > /tmp/out/sysdeps.missing \
+ && if [ -s /tmp/out/sysdeps.missing ]; then \
+        echo "installing new sys.deps:" $(cat /tmp/out/sysdeps.missing); \
+        apt-get update \
+        && apt-get install -y --no-install-recommends $(cat /tmp/out/sysdeps.missing) \
+        && rm -rf /var/lib/apt/lists/*; \
+    else echo "sys.deps: everything is in the base already"; fi
 
 ARG BASE
 ARG LG_ROS_NODES_REF=unknown
