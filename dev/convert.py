@@ -58,8 +58,9 @@ def sysdeps(catkin):
 def same(a, b):
     if os.path.islink(a) or os.path.islink(b):
         return os.path.islink(a) and os.path.islink(b) and os.readlink(a) == os.readlink(b)
-    return (os.path.isfile(b) and os.stat(a).st_mode == os.stat(b).st_mode and
-            filecmp.cmp(a, b, shallow=False))
+    if not os.path.isfile(b) or os.stat(a).st_mode != os.stat(b).st_mode:
+        return False
+    return filecmp.cmp(a, b, shallow=False)
 
 
 def remove(path):
