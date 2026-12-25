@@ -13,10 +13,13 @@
 # Later steps (imports, nodes, tests) then run against that package set.
 set -euo pipefail
 
+# sysdeps.base and sysdeps.new were written by stage.sh. The harness keeps what
+# this step did to the file system and replays that on later runs with the same
+# image and set, so apt only runs when the set changes (or after a week).
 OUT=/work/out
-tok() { cat "$@" 2>/dev/null | tr -s ' \t' '\n' | sed '/^$/d' | sort -u; }
-
-tok /catkin/src/*/sys.deps > "$OUT/sysdeps.new"
+export LC_ALL=C
+sort -u -o "$OUT/sysdeps.base" "$OUT/sysdeps.base"
+sort -u -o "$OUT/sysdeps.new" "$OUT/sysdeps.new"
 comm -23 "$OUT/sysdeps.base" "$OUT/sysdeps.new" > "$OUT/sysdeps.dropped"
 comm -13 "$OUT/sysdeps.base" "$OUT/sysdeps.new" > "$OUT/sysdeps.added"
 
@@ -29,6 +32,7 @@ if [[ ! -s "$OUT/sysdeps.dropped" && ! -s "$OUT/sysdeps.added" ]]; then
 fi
 
 export DEBIAN_FRONTEND=noninteractive
+echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/harness  # a throwaway container needs no fsync
 apt-get update -qq
 if ! apt-get install -s --no-install-recommends $(cat "$OUT/sysdeps.new") > "$OUT/apt-resolve.log" 2>&1; then
     echo "FAIL: the new sys.deps set does not resolve:"
