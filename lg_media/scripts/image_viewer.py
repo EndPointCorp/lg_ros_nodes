@@ -184,8 +184,9 @@ class ImageViewer():
                 images_to_remove.remove(current_coordinate_image)
             images_to_add.append(image)
 
-        for image_obj in images_to_remove:
-            self._remove_created_image(image_obj)
+        removals = [Thread(target=self._remove_created_image, args=(image_obj,)) for image_obj in images_to_remove]
+        for thread in removals:
+            thread.start()
 
         def make_image(image):
             key = make_key_from_image(image)
@@ -208,7 +209,7 @@ class ImageViewer():
             thread = Thread(target=make_image, args=(image,))
             threads.append(thread)
             thread.start()
-        for thread in threads:
+        for thread in threads + removals:
             thread.join()
 
         self.current_images = new_current_images

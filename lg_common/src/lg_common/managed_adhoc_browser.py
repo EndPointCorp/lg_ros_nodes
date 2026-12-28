@@ -74,6 +74,37 @@ class ManagedAdhocBrowser(ManagedBrowser):
     def __repr__(self):
         return self.__str__()
 
+    def park(self):
+        """
+        Starts the browser with its window kept off the screen, for show() to bring on later.
+        """
+        self.window.set_parked(True)
+        self.set_state(ApplicationState.VISIBLE)
+
+    def is_warm(self):
+        """
+        Whether a parked browser is up and can take a page.
+        """
+        try:
+            return bool(self.debug_pages())
+        except Exception:
+            return False
+
+    def show(self, uid, url, geometry, scene_slug=None):
+        """
+        Turns a parked browser into the one a scene asked for: opens the scene's page in it
+        and brings its window to the scene's place.
+        """
+        self.id = uid
+        self.url = url
+        self.scene_slug = scene_slug
+        self.geometry = geometry
+        self.timestamp = int(time.time())
+        self.window.set_geometry(geometry)
+        self.window.set_parked(False)
+        self.window.converge()
+        self.open_url(url)
+
     def update_geometry(self, geometry):
         """
         Updates the geometry and converges window with new settings
