@@ -8,6 +8,7 @@ import unittest
 import json
 
 from lg_common import InteractiveSpacesMessagesFactory
+from lg_common.test_helpers import wait_for_assert_equal
 from lg_msg_defs.srv import BrowserPool
 from interactivespaces_msgs.msg import GenericMessage
 
@@ -26,24 +27,23 @@ class TestAdhocBrowser(unittest.TestCase):
         rospy.init_node("uscs_initial_state_testing", anonymous=True)
         rospy.sleep(3)
 
-    def test_1_adhoc_browser_pool_pulled_initial_state_from_uscs_service(self):
-        rospy.sleep(3)
-        rospy.sleep(3)
-        browsers_on_touchscreen = self.touchscreen_browser_service('{}').state
-        browsers_on_touchscreen = json.loads(browsers_on_touchscreen)
-        self.assertEqual(len(browsers_on_touchscreen), 1)
+    def touchscreen_browsers(self):
+        return json.loads(self.touchscreen_browser_service('{}').state)
 
-        for browser_id, browser_data in list(browsers_on_touchscreen.items()):
+    def test_1_adhoc_browser_pool_pulled_initial_state_from_uscs_service(self):
+        # The pool only gets the initial state once the USCS service and the
+        # web server serving it are up, which can take a while on a busy
+        # machine, so wait for it instead of sleeping a fixed time.
+        wait_for_assert_equal(lambda: len(self.touchscreen_browsers()), 1, 30)
+
+        for browser_id, browser_data in list(self.touchscreen_browsers().items()):
             self.assertEqual(browser_data['binary'], '/usr/bin/google-chrome-stable')
 
         #cleanup
         self.director_publisher.publish(self.message_factory._get_message('test_no_browsers_msg'))
-        rospy.sleep(3)
 
         # make sure browsers went away
-        browsers_on_touchscreen = self.touchscreen_browser_service('{}').state
-        browsers_on_touchscreen = json.loads(browsers_on_touchscreen)
-        self.assertEqual(len(browsers_on_touchscreen), 0)
+        wait_for_assert_equal(lambda: len(self.touchscreen_browsers()), 0, 10)
 
 
 if __name__ == '__main__':

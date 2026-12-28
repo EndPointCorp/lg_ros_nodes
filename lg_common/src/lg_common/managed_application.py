@@ -12,6 +12,7 @@ from lg_common.logger import get_logger
 logger = get_logger('managed_application')
 
 SIG_RETRY_DELAY = 0.05
+STOP_GRACE = 1.0
 
 
 class ManagedApplication(object):
@@ -88,9 +89,11 @@ class ManagedApplication(object):
 
             if state == ApplicationState.STOPPED:
                 logger.debug("STOPPED")
-                self.proc.stop()
+                # The window leaves the screen first: the process may take its time to exit.
                 if self.window is not None:
                     self.window.set_visibility(False)
+                    self.window.converge(off_screen=True)
+                self._stop_proc()
 
             elif state == ApplicationState.SUSPENDED:
                 logger.debug("SUSPENDED")
@@ -132,6 +135,28 @@ class ManagedApplication(object):
                     logger.exception('Exception in a state change handler')
 
             list(map(run_handler, self._state_handlers))
+
+    def _stop_proc(self):
+        """
+        Stops the process, and kills it if SIGTERM does not end it in time.
+        """
+        pid = self.proc.get_pid()
+        gave_up = None
+        if pid:
+            def kill():
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                    logger.warning('process group {} ignored SIGTERM for {} s, sent SIGKILL'.format(pid, STOP_GRACE))
+                except OSError:
+                    pass
+            gave_up = threading.Timer(STOP_GRACE, kill)
+            gave_up.daemon = True
+            gave_up.start()
+        try:
+            self.proc.stop()
+        finally:
+            if gave_up is not None:
+                gave_up.cancel()
 
     def handle_state_msg(self, msg):
         logger.debug('Got state message: {}'.format(msg))

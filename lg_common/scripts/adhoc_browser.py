@@ -73,6 +73,19 @@ def main():
     rospy.Subscriber('director/scene', GenericMessage, adhocbrowser_director_bridge.translate_director)
     rospy.Subscriber('director/ready', Ready, adhocbrowser_pool.unhide_browsers)
 
+    # translate_director hands scenes to the pool by publishing on topic_name,
+    # which this node also subscribes to. rospy drops a message published
+    # before that connection is up, so without this wait the initial state was
+    # lost whenever the USCS service answered quickly.
+    wait_until = rospy.get_time() + global_dependency_timeout
+    while adhocbrowser_viewport_publisher.get_num_connections() < 1:
+        if rospy.is_shutdown():
+            return
+        if rospy.get_time() > wait_until:
+            logger.warning("%s has no subscriber yet; the initial state may be lost" % topic_name)
+            break
+        rospy.sleep(0.1)
+
     handle_initial_state(adhocbrowser_director_bridge.translate_director)
 
     """
