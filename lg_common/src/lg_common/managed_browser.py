@@ -67,13 +67,17 @@ def set_interval(func, sec):
 
 
 # Browsers still alive at shutdown get their tmp dirs purged. Held weakly so
-# the shutdown hook itself doesn't keep closed browsers alive.
+# the shutdown hook itself doesn't keep closed browsers alive. A pool creates
+# its browsers from several threads, so both are only touched under the lock.
+_live_browsers_lock = threading.Lock()
 _live_browsers = weakref.WeakSet()
 _shutdown_hook_registered = False
 
 
 def _clear_live_tmp_dirs():
-    for browser in list(_live_browsers):
+    with _live_browsers_lock:
+        browsers = list(_live_browsers)
+    for browser in browsers:
         browser.clear_tmp_dir()
 
 
@@ -218,10 +222,11 @@ class ManagedBrowser(ManagedApplication):
 
         # clean up after thyself
         global _shutdown_hook_registered
-        _live_browsers.add(self)
-        if not _shutdown_hook_registered:
-            rospy.on_shutdown(_clear_live_tmp_dirs)
-            _shutdown_hook_registered = True
+        with _live_browsers_lock:
+            _live_browsers.add(self)
+            if not _shutdown_hook_registered:
+                rospy.on_shutdown(_clear_live_tmp_dirs)
+                _shutdown_hook_registered = True
 
         self.log_files = (
             open('/{}/browser.log'.format(self.tmp_dir), 'w'),
