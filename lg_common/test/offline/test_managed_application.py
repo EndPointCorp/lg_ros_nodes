@@ -17,10 +17,13 @@ TEST_CMD = ['/usr/bin/python3']
 class MockWindow(ManagedWindow):
     def __init__(self, *args, **kwargs):
         self.converge_count = 0
+        self.off_screen_count = 0
         super(MockWindow, self).__init__(*args, **kwargs)
 
-    def converge(self):
+    def converge(self, off_screen=False):
         self.converge_count += 1
+        if off_screen:
+            self.off_screen_count += 1
 
 
 class MockController(ProcController):
@@ -58,7 +61,8 @@ class TestManagedApplication(unittest.TestCase):
 
         self.app.set_state(ApplicationState.STOPPED)
         self.assertFalse(self.app.window.is_visible)
-        self.assertEqual(1, self.app.window.converge_count)
+        self.assertEqual(2, self.app.window.converge_count)
+        self.assertEqual(1, self.app.window.off_screen_count)
         self.assertEqual(1, self.app.proc.start_count)
         self.assertEqual(1, self.app.proc.stop_count)
 
@@ -72,7 +76,8 @@ class TestManagedApplication(unittest.TestCase):
 
         self.app.set_state(ApplicationState.STOPPED)
         self.assertFalse(self.app.window.is_visible)
-        self.assertEqual(1, self.app.window.converge_count)
+        self.assertEqual(2, self.app.window.converge_count)
+        self.assertEqual(1, self.app.window.off_screen_count)
         self.assertEqual(1, self.app.proc.start_count)
         self.assertEqual(1, self.app.proc.stop_count)
 
@@ -86,7 +91,8 @@ class TestManagedApplication(unittest.TestCase):
 
         self.app.set_state(ApplicationState.STOPPED)
         self.assertFalse(self.app.window.is_visible)
-        self.assertEqual(1, self.app.window.converge_count)
+        self.assertEqual(2, self.app.window.converge_count)
+        self.assertEqual(1, self.app.window.off_screen_count)
         self.assertEqual(1, self.app.proc.start_count)
         self.assertEqual(1, self.app.proc.stop_count)
 
