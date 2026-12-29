@@ -61,10 +61,8 @@ while IFS= read -r p; do pkgs+=("$(dirname "$p")"); done \
 if [[ ${#pkgs[@]} -eq 0 ]]; then echo "no ROS packages found in ${REPO}" >&2; exit 1; fi
 echo "packages: ${#pkgs[@]}"
 
-for p in "${pkgs[@]}"; do
-    rsync -a --exclude='__pycache__' --exclude='*.pyc' \
-        "${REPO}/${p}/" "${CTX}/src/${p}/"
-done
+(cd "$REPO" && rsync -a --exclude='__pycache__' --exclude='*.pyc' "${pkgs[@]}" "${CTX}/src/")
+cp "${REPO}/dev/convert.py" "${CTX}/convert.py"
 cp "${REPO}/dev/Dockerfile.derived" "${CTX}/Dockerfile"
 
 # --- build ------------------------------------------------------------------

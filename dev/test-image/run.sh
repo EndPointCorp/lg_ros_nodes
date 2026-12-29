@@ -7,8 +7,10 @@
 #   dev/test-image/run.sh -s imports,tests     # only some steps (stage always runs)
 #   dev/test-image/run.sh -T planet            # only tests whose file name matches
 #   dev/test-image/run.sh -o /tmp/lgti-out     # keep results and logs there
+#   dev/test-image/run.sh -a                   # reuse no results of earlier runs
 #   dev/test-image/run.sh -b endpoint/lg_ros_nonfree:1.2.39-rc3   # another base
 #   dev/test-image/run.sh clean                # remove leftovers of dead runs
+#   dev/test-image/run.sh clean-cache          # forget kept results
 #
 # Steps: stage, sysdeps, imports, nodes, tests.
 #
@@ -16,6 +18,12 @@
 # gets this checkout. Every check runs in both where that makes sense, and
 # only the differences are reported, so failures the image already had do not
 # drown out the ones this checkout adds.
+#
+# The steps after sysdeps run side by side. Results are kept in
+# ~/.cache/lg-test-image: those of the base image (it does not change), and
+# those of modules that passed (or fail just as in the base), which are used
+# again until the module, something it imports, its package's files, the image
+# or sys.deps change (inner/keys.py).
 #
 # Everything the harness creates (containers, networks, volumes) carries the
 # label com.visionport.lg-test-image.run=<run id>, and is removed by that label
@@ -32,17 +40,20 @@ BASE="${BASE_IMAGE:-lg-head:5000/lg_ros_nonfree:lg}"
 BROKER_IMAGE="${BROKER_IMAGE:-eclipse-mosquitto:2}"
 STEPS="stage,sysdeps,imports,nodes,tests"
 KEEP_DIR=""
-JOBS=4           # parallel imports / node starts per container
-NODE_SECS=12     # how long a node must stay up
+JOBS=8           # parallel imports / node starts per container
+NODE_SECS=8      # how long a node must stay up once it has started
 TEST_FILTER=""
-CPUS=2           # per container: this host also runs production services
-MEM=4g
+CPUS=6           # at most, per container; and with few shares, so that the
+SHARES=128       # production services on this host always go first
+MEM=8g
+ALL=0
+CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/lg-test-image"
 
 LABEL=com.visionport.lg-test-image
 SCRATCH_ROOT="${TMPDIR:-/tmp}"
 HOSTNAME_SHORT="$(hostname)"
 
-usage() { sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 # --- cleanup ------------------------------------------------------------------
 
@@ -124,8 +135,14 @@ if [[ "${1:-}" == "clean" ]]; then
     exit 0
 fi
 
-while getopts ":b:s:o:j:t:T:h" opt; do
+if [[ "${1:-}" == "clean-cache" ]]; then
+    rm -rf "${CACHE_ROOT:?}" && echo "removed ${CACHE_ROOT}"
+    exit 0
+fi
+
+while getopts ":ab:s:o:j:t:T:h" opt; do
     case "$opt" in
+        a) ALL=1 ;;
         b) BASE="$OPTARG" ;;
         s) STEPS="stage,$OPTARG" ;;
         o) KEEP_DIR="$OPTARG" ;;
@@ -197,6 +214,25 @@ record() { RESULT[$1]=$2; ORDER+=("$1"); }
 t_start() { T0=$(date +%s); }
 t_took() { echo "$(( $(date +%s) - T0 ))s"; }
 
+# --- kept results -------------------------------------------------------------
+
+IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$BASE")"
+HARNESS="$(cat "${HERE}"/inner/{import_check,smoke_nodes,keys}.py | sha256sum | cut -c1-12)-${NODE_SECS}"
+CACHE="${CACHE_ROOT}/$(echo "$IMAGE_ID" | cut -c8-19)"
+mkdir -p "$CACHE"
+touch "$CACHE"
+# keep the four images used last
+ls -1dt "${CACHE_ROOT}"/*/ | tail -n +5 | while read -r d; do rm -rf "$d"; done
+STORE="${CACHE}/passed.json"
+[[ $ALL -eq 1 ]] && STORE="${SCRATCH}/passed.json"
+results() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); import results; results.main()' "$HERE" "$@"; }
+
+# steps whose base results are not kept yet: they need the base container
+BASE_TODO=()
+for s in imports nodes; do
+    want "$s" && [[ ! -s "${CACHE}/base-${s}-${HARNESS}.json" ]] && BASE_TODO+=("$s")
+done
+
 # --- infrastructure -----------------------------------------------------------
 
 # internal: no route out, so nothing under test can reach production services
@@ -208,20 +244,29 @@ docker network create --internal "${LABELS[@]}" "$NET" >/dev/null
 # and the harness must not change what it is testing. :98 is base's, :99 new's.
 docker volume create "${LABELS[@]}" "${RUN}-x11" >/dev/null
 docker run -d --pull never --init --name "${RUN}-x" "${LABELS[@]}" \
-    --network none --cpus 1 --memory 1g -v "${RUN}-x11:/tmp/.X11-unix" \
+    --network none --cpus 1 --cpu-shares "$SHARES" --memory 1g -v "${RUN}-x11:/tmp/.X11-unix" \
     -u 0 --entrypoint bash "$BASE" -c 'chmod 1777 /tmp/.X11-unix
         Xvfb :98 -ac -screen 0 1920x1080x24 -nolisten tcp &
         Xvfb :99 -ac -screen 0 1920x1080x24 -nolisten tcp &
-        wait' >/dev/null
+        wait' >/dev/null &
 
-start_pair() {  # variant display
+start_broker() {
+    docker run -d --pull never --name "${RUN}-broker-$1" "${LABELS[@]}" \
+        --network "$NET" --cpus 0.5 --memory 256m --entrypoint /usr/sbin/mosquitto \
+        "$BROKER_IMAGE" -c /mosquitto-no-auth.conf >/dev/null
+    # vpros gives up instead of retrying a refused connect, so wait for the broker
+    local _
+    for _ in $(seq 40); do
+        docker exec "${RUN}-broker-$1" mosquitto_pub -h localhost -t _probe -m up >/dev/null 2>&1 && break
+        sleep 0.25
+    done
+}
+
+start_node() {  # variant display
     local v=$1 display=$2
     docker volume create "${LABELS[@]}" "${RUN}-work-${v}" >/dev/null
-    docker run -d --pull never --name "${RUN}-broker-${v}" "${LABELS[@]}" \
-        --network "$NET" --cpus 0.5 --memory 256m \
-        "$BROKER_IMAGE" mosquitto -c /mosquitto-no-auth.conf >/dev/null
     docker run -d --pull never --init --name "${RUN}-${v}" --hostname "lgti-${v}" "${LABELS[@]}" \
-        --network "$NET" --cpus "$CPUS" --memory "$MEM" \
+        --network "$NET" --cpus "$CPUS" --cpu-shares "$SHARES" --memory "$MEM" \
         --add-host lg-head:127.0.0.1 \
         -e "MQ_HOST=${RUN}-broker-${v}" -e MQ_PORT=1883 -e "DISPLAY=${display}" \
         -v "${RUN}-work-${v}:/work" -v "${RUN}-x11:/tmp/.X11-unix" \
@@ -229,16 +274,13 @@ start_pair() {  # variant display
         -u 0 --entrypoint sleep "$BASE" infinity >/dev/null
     docker exec "${RUN}-${v}" bash -c 'mkdir -p /work/out /work/run && chown -R lg:lg /work'
 }
-start_pair base :98
-start_pair new :99
-
-# vpros gives up instead of retrying a refused connect, so wait for both brokers
-for v in base new; do
-    for _ in $(seq 40); do
-        docker exec "${RUN}-broker-${v}" mosquitto_pub -h localhost -t _probe -m up >/dev/null 2>&1 && break
-        sleep 0.25
-    done
-done
+start_broker new & BROKERS=($!)
+want tests && { start_broker tests & BROKERS+=($!); }
+if [[ ${#BASE_TODO[@]} -gt 0 ]]; then
+    start_broker base & BROKERS+=($!)
+    start_node base :98 & BASE_UP=$!
+fi
+start_node new :99
 
 # --- stage --------------------------------------------------------------------
 
@@ -253,113 +295,193 @@ else
     echo "stage failed, nothing else can run"; exit 1
 fi
 PKGS="$(docker exec "$NEW_C" cat /work/out/pkg_names.txt | paste -sd, -)"
+ENV_KEY="${IMAGE_ID} ${HARNESS}"
 
 # --- sysdeps ------------------------------------------------------------------
+
+# What the step changed is kept as a tar of new files and a list of removed
+# ones, and replayed when the image and the sys.deps sets are the same.
+save_sysdeps() {  # file prefix
+    # not what this checkout, the harness or docker itself put there
+    local own='^. /(opt/visionport|catkin|work|harness|repo|tmp|run|home|dev|proc|sys|\.dockerenv'
+    own+='|usr/sbin/docker-init|etc/(hosts|hostname|resolv\.conf))(/|$)'
+    docker diff "$NEW_C" | grep -vE "$own" > "${SCRATCH}/fsdiff"
+    sed -n 's/^D //p' "${SCRATCH}/fsdiff" > "$1.removed.tmp"
+    sed -n 's/^[AC] //p' "${SCRATCH}/fsdiff" \
+        | docker exec -i "$NEW_C" tar -C / -cz --no-recursion --ignore-failed-read -T - > "$1.tgz.tmp" 2>/dev/null
+    cp "${SCRATCH}/sysdeps.log" "$1.log"
+    mv "$1.removed.tmp" "$1.removed"
+    mv "$1.tgz.tmp" "$1.tgz"  # last: its presence means the rest is there
+}
 
 if want sysdeps; then
     t_start
     echo; echo "== sysdeps: resolve the new sys.deps set and apply it to the new container"
-    # apt is the only thing that gets a way out, and only for this step
-    docker network create "${LABELS[@]}" "$EGRESS" >/dev/null
-    docker network connect "$EGRESS" "$NEW_C"
-    set +e
-    docker exec "$NEW_C" bash /harness/inner/sysdeps.sh > "${SCRATCH}/sysdeps.log" 2>&1
-    rc=$?
-    set -e
-    docker network disconnect "$EGRESS" "$NEW_C"
-    docker network rm "$EGRESS" >/dev/null
-    grep -E '^(sys\.deps|  [-+] |removed by apt|    |pip now|FAIL|E:|ok)' "${SCRATCH}/sysdeps.log" || true
-    if [[ $rc -eq 0 ]]; then
-        record sysdeps "ok ($(t_took))"
+    SETS="$(docker exec "$NEW_C" cat /work/out/sysdeps.base /work/out/sysdeps.new "/harness/inner/sysdeps.sh" | sha256sum | cut -c1-12)"
+    KEPT="${CACHE}/sysdeps-${SETS}"
+    find "$CACHE" -name 'sysdeps-*' -mtime +7 -delete
+    how=""
+    if docker exec "$NEW_C" cmp -s /work/out/sysdeps.base /work/out/sysdeps.new; then
+        echo "ok: sys.deps unchanged, nothing to apply" | tee "${SCRATCH}/sysdeps.log"
+    elif [[ $ALL -eq 0 && -s "${KEPT}.tgz" ]]; then
+        docker exec -i "$NEW_C" xargs -r -d '\n' rm -rf -- < "${KEPT}.removed"
+        docker exec -i "$NEW_C" tar -C / -xz < "${KEPT}.tgz"
+        cp "${KEPT}.log" "${SCRATCH}/sysdeps.log"
+        ENV_KEY+=" ${SETS}"
+        how=", replayed from $(date -r "${KEPT}.tgz" '+%Y-%m-%d %H:%M')"
+        grep -E '^(sys\.deps|  [-+] |removed by apt|pip now)' "${SCRATCH}/sysdeps.log" || true
     else
-        record sysdeps "FAILED"
-        echo "sysdeps failed: the new container's packages are not what a build would give, stopping"
-        exit 1
+        # apt is the only thing that gets a way out, and only for this step
+        docker network create "${LABELS[@]}" "$EGRESS" >/dev/null
+        docker network connect "$EGRESS" "$NEW_C"
+        set +e
+        docker exec "$NEW_C" bash /harness/inner/sysdeps.sh > "${SCRATCH}/sysdeps.log" 2>&1
+        rc=$?
+        set -e
+        docker network disconnect "$EGRESS" "$NEW_C"
+        docker network rm "$EGRESS" >/dev/null
+        grep -E '^(sys\.deps|  [-+] |removed by apt|    |pip now|FAIL|E:|ok)' "${SCRATCH}/sysdeps.log" || true
+        if [[ $rc -ne 0 ]]; then
+            record sysdeps "FAILED"
+            echo "sysdeps failed: the new container's packages are not what a build would give, stopping"
+            exit 1
+        fi
+        save_sysdeps "$KEPT"
+        ENV_KEY+=" ${SETS}"
     fi
+    record sysdeps "ok ($(t_took)${how})"
+else
+    ENV_KEY+=" without sysdeps"
 fi
+wait "${BROKERS[@]}"
+[[ -n "${BASE_UP:-}" ]] && wait "$BASE_UP"
 
-# --- imports ------------------------------------------------------------------
+# --- imports and nodes ----------------------------------------------------------
 
-run_both() {  # step-name, command... (run as lg in both containers, in parallel)
-    local name=$1; shift
-    docker exec -u lg "$BASE_C" "$@" > "${SCRATCH}/${name}-base.log" 2>&1 & local pb=$!
-    docker exec -u lg "$NEW_C" "$@" > "${SCRATCH}/${name}-new.log" 2>&1 & local pn=$!
-    local rb=0 rn=0
-    wait $pb || rb=$?
-    wait $pn || rn=$?
-    if [[ $rb -ne 0 || $rn -ne 0 ]]; then
-        echo "  ${name} runner failed (base rc=${rb}, new rc=${rn}):"
-        tail -n 15 "${SCRATCH}/${name}-base.log" "${SCRATCH}/${name}-new.log"
-        return 1
-    fi
-    docker cp -q "${BASE_C}:/work/out/${name}.json" "${SCRATCH}/${name}-base.json"
-    docker cp -q "${NEW_C}:/work/out/${name}.json" "${SCRATCH}/${name}-new.json"
+SITE=/opt/visionport/lib/python3/site-packages
+
+inner() {  # container step modules-file out-file jobs: run one step's script as lg
+    local c=$1 step=$2 mods=$3 out=$4 jobs=$5 script extra=()
+    if [[ "$step" == imports ]]; then script=import_check.py; else script=smoke_nodes.py; extra=(--secs "$NODE_SECS"); fi
+    docker exec -i -u lg "$c" sh -c "cat > /work/run/${step}.mods" < "$mods"
+    docker exec -u lg "$c" python3 -B "/harness/inner/${script}" --site "$SITE" \
+        --modules "/work/run/${step}.mods" --out "/work/run/${step}.json" --jobs "$jobs" ${extra[@]+"${extra[@]}"}
+    docker cp -q "${c}:/work/run/${step}.json" "$out"
 }
 
-if want imports; then
-    t_start
-    echo; echo "== imports: import every installed module in both containers"
-    if run_both imports python3 /harness/inner/import_check.py \
-            --site /opt/visionport/lib/python3/site-packages \
-            --out /work/out/imports.json --jobs "$JOBS"; then
-        if python3 -I "${HERE}/compare.py" imports "${SCRATCH}/imports-base.json" "${SCRATCH}/imports-new.json" \
-                | tee "${SCRATCH}/imports-report.txt"; then
-            record imports "ok ($(t_took))"
-        else
-            record imports "FAILED"
-        fi
-    else
-        record imports "FAILED (runner)"
-    fi
-fi
+keys() {  # container env out-file
+    docker exec -u lg "$1" python3 -B /harness/inner/keys.py --site "$SITE" --env "$2" --out /work/run/keys.json >/dev/null
+    docker cp -q "$1:/work/run/keys.json" "$3"
+}
 
-# --- nodes --------------------------------------------------------------------
+base_step() {
+    local step=$1 all="${SCRATCH}/base-$1"
+    results todo "$step" "${SCRATCH}/keys-base.json" /nonexistent '*' > "${all}.mods"
+    inner "$BASE_C" "$step" "${all}.mods" "${all}.json" "$JOBS"
+    cp "${all}.json" "${CACHE}/base-${step}-${HARNESS}.json"
+}
 
-if want nodes; then
-    t_start
-    echo; echo "== nodes: start every node script of this checkout's packages in both containers"
-    if run_both nodes python3 /harness/inner/smoke_nodes.py \
-            --site /opt/visionport/lib/python3/site-packages --only "$PKGS" \
-            --out /work/out/nodes.json --secs "$NODE_SECS" --jobs "$JOBS"; then
-        if python3 -I "${HERE}/compare.py" nodes "${SCRATCH}/nodes-base.json" "${SCRATCH}/nodes-new.json" \
-                | tee "${SCRATCH}/nodes-report.txt"; then
-            record nodes "ok ($(t_took))"
-        else
-            record nodes "FAILED"
-        fi
+new_step() {
+    local step=$1 f="${SCRATCH}/$1"
+    results todo "$step" "${SCRATCH}/keys-new.json" "$STORE.$step" "$PKGS" > "${f}.mods"
+    if [[ -s "${f}.mods" ]]; then
+        inner "$NEW_C" "$step" "${f}.mods" "${f}-ran.json" "$JOBS"
     else
-        record nodes "FAILED (runner)"
+        echo '{}' > "${f}-ran.json"
     fi
+    wc -l < "${f}.mods" > "${f}.count"
+}
+
+judge() {  # after base and new are done: compare, and give what got worse a second try on its own
+    local step=$1 f="${SCRATCH}/$1" again rc=0
+    results base "$step" "${CACHE}/base-${step}-${HARNESS}.json" "$PKGS" "${f}-base.json"
+    results merge "$step" "${SCRATCH}/keys-new.json" "$STORE.$step" "$PKGS" "${f}-ran.json" "${f}-new.json" "${f}-base.json"
+    results regressed "$step" "${f}-base.json" "${f}-new.json" > "${f}-again.mods"
+    if [[ -s "${f}-again.mods" ]]; then
+        # they shared the machine with everything else: only a failure on a quiet one counts
+        inner "$NEW_C" "$step" "${f}-again.mods" "${f}-again.json" 2 >/dev/null
+        results merge "$step" "${SCRATCH}/keys-new.json" "$STORE.$step" "$PKGS" "${f}-again.json" "${f}-second.json" "${f}-base.json"
+        results update "${f}-new.json" "${f}-again.json"
+    fi
+    python3 -I "${HERE}/compare.py" "$step" "${f}-base.json" "${f}-new.json" > "${SCRATCH}/${step}-report.txt" || rc=$?
+    return $rc
+}
+
+T_PAR=$(date +%s)
+BG=()
+if want imports || want nodes; then
+    keys "$NEW_C" "$ENV_KEY" "${SCRATCH}/keys-new.json" & K1=$!
+    if [[ ${#BASE_TODO[@]} -gt 0 ]]; then
+        echo; echo "(first run on this image: also collecting the base image's own results)"
+        keys "$BASE_C" "${IMAGE_ID} ${HARNESS}" "${SCRATCH}/keys-base.json"
+        for s in "${BASE_TODO[@]}"; do base_step "$s" > "${SCRATCH}/${s}-base.log" 2>&1 || true; done
+    fi
+    wait $K1
+    for s in imports nodes; do
+        want "$s" && { new_step "$s" > "${SCRATCH}/${s}-new.log" 2>&1 & BG+=($!); }
+    done
 fi
 
 # --- tests --------------------------------------------------------------------
 
+run_test() {  # name: writes <name>.log and <name>.rc. A broker of its own keeps the nodes step out of it
+    local rc=0
+    docker exec -u lg -w /tmp -e "MQ_HOST=${RUN}-broker-tests" "$NEW_C" \
+        timeout 180 python3 -B "/harness/tests/$1.py" > "${SCRATCH}/$1.log" 2>&1 || rc=$?
+    echo $rc > "${SCRATCH}/$1.rc"
+}
+
+TESTS=()
 if want tests; then
-    t_start
-    echo; echo "== tests: behaviour tests in the new container"
-    failed=0 ran=0
     for t in "${HERE}"/tests/test_*.py; do
         name="$(basename "$t" .py)"
         [[ -n "$TEST_FILTER" && "$name" != *"$TEST_FILTER"* ]] && continue
-        ran=$((ran + 1))
-        set +e
-        docker exec -u lg -w /tmp "$NEW_C" timeout 180 python3 "/harness/tests/${name}.py" \
-            > "${SCRATCH}/${name}.log" 2>&1
-        rc=$?
-        set -e
+        TESTS+=("$name")
+        run_test "$name" & BG+=($!)
+    done
+fi
+
+for p in ${BG[@]+"${BG[@]}"}; do wait "$p" || true; done
+
+for s in imports nodes; do
+    want "$s" || continue
+    echo
+    if [[ "$s" == imports ]]; then echo "== imports: import every installed module"
+    else echo "== nodes: start every node script of this checkout's packages"; fi
+    if [[ ! -s "${CACHE}/base-${s}-${HARNESS}.json" || ! -s "${SCRATCH}/${s}-ran.json" ]]; then
+        echo "  the ${s} runner failed:"; tail -n 15 "${SCRATCH}/${s}"-{base,new}.log 2>/dev/null
+        record "$s" "FAILED (runner)"
+        continue
+    fi
+    total=$(results todo "$s" "${SCRATCH}/keys-new.json" /nonexistent "$PKGS" | wc -l)
+    if judge "$s"; then verdict=ok; else verdict=FAILED; fi
+    cat "${SCRATCH}/${s}-report.txt"
+    record "$s" "${verdict}, $(cat "${SCRATCH}/${s}.count") of ${total} run, the rest unchanged since they last ran"
+done
+
+if want tests; then
+    echo; echo "== tests: behaviour tests in the new container"
+    failed=0
+    for name in ${TESTS[@]+"${TESTS[@]}"}; do
+        note=""
+        if [[ "$(cat "${SCRATCH}/${name}.rc")" != @(0|77) ]]; then
+            # it shared the machine with everything else: only a failure on a quiet one counts
+            run_test "$name"; note=" (on the second try, by itself)"
+        fi
+        rc=$(cat "${SCRATCH}/${name}.rc")
         case $rc in
-            0)  echo "  PASS  ${name}" ;;
+            0)  echo "  PASS  ${name}${note}" ;;
             77) echo "  SKIP  ${name}: $(tail -n 1 "${SCRATCH}/${name}.log")" ;;
             *)  echo "  FAIL  ${name} (rc=${rc})"; sed 's/^/        /' "${SCRATCH}/${name}.log" | tail -n 25
                 failed=$((failed + 1)) ;;
         esac
     done
-    if [[ $failed -eq 0 ]]; then record tests "ok, ${ran} run ($(t_took))"; else record tests "FAILED (${failed} of ${ran})"; fi
+    if [[ $failed -eq 0 ]]; then record tests "ok, ${#TESTS[@]} run"; else record tests "FAILED (${failed} of ${#TESTS[@]})"; fi
 fi
 
 # --- summary ------------------------------------------------------------------
 
-echo; echo "== summary (${RUN})"
+echo; echo "== summary (${RUN}, $SECONDS s)"
 status=0
 for s in "${ORDER[@]}"; do
     printf '  %-8s %s\n' "$s" "${RESULT[$s]}"

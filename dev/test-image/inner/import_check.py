@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Import every module of an install space, each in a fresh interpreter.
+"""Import every module of an install space, each in a process of its own.
+
+The processes are forked from one that has only visionport.vpros loaded (it is
+not what is tested, and loading it is most of the time an import takes), so no
+module sees what another one imported.
 
 Importing alone never runs function bodies, so this also resolves every
 `from X import name` found anywhere in a module (inside functions too) when X
@@ -8,23 +12,23 @@ even if only a function body of another package still imports it.
 `from X import name` guarded by `except ImportError` (or broader) is skipped:
 it is meant to be optional.
 
-usage: import_check.py --site DIR --out FILE [--only a,b] [--jobs N] [--timeout S]
+usage: import_check.py --site DIR --out FILE [--modules FILE] [--jobs N] [--timeout S]
 Writes {module: {"status": ok|error|exit|timeout|died, "error": ..., "missing": [...]}}.
 """
 import argparse
 import ast
-import concurrent.futures as cf
+import gc
 import importlib
 import importlib.util
 import json
 import os
+import select
 import signal
-import subprocess
 import sys
 import tempfile
+import time
 
 SKIP_DIRS = {'__pycache__', 'config', 'extensions', 'templates', 'webapps', 'test', 'tests'}
-MARK = '@@IMPORT_CHECK@@'
 OPTIONAL_HANDLERS = {'ImportError', 'ModuleNotFoundError', 'Exception', 'BaseException'}
 
 
@@ -128,9 +132,11 @@ def unresolved(mod, site):
     return sorted(set(missing))
 
 
-def child(name, site):
+def child(name, site, out_fd):
+    """Runs in a forked process: import name and write the result to out_fd."""
     here = os.path.dirname(os.path.abspath(__file__))
     sys.path[:] = [p for p in sys.path if os.path.abspath(p or '.') != here]
+    sys.argv[:] = ['-c']
     try:
         mod = importlib.import_module(name)
     except SystemExit as e:
@@ -143,8 +149,8 @@ def child(name, site):
         missing = unresolved(mod, site)
         if missing:
             res['missing'] = missing
-    sys.stdout.write('\n' + MARK + json.dumps(res) + '\n')
-    sys.stdout.flush()
+    with os.fdopen(out_fd, 'w') as f:
+        f.write(json.dumps(res))
     os._exit(0)  # don't wait on threads the module may have started
 
 
@@ -157,49 +163,80 @@ def kill_group(pid):
         pass
 
 
-def check(name, site, timeout):
-    env = dict(os.environ, PYTHONPATH=site, PYTHONDONTWRITEBYTECODE='1')
-    with tempfile.TemporaryDirectory() as cwd:
-        p = subprocess.Popen(
-            [sys.executable, os.path.abspath(__file__), '--child', name, '--site', site],
-            cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL, start_new_session=True, text=True, errors='replace')
+def start(name, site):
+    """Fork a process for one module. Returns (pid, fd its result comes from, its stderr file, when it started)."""
+    read, write = os.pipe()
+    err = tempfile.TemporaryFile()
+    pid = os.fork()
+    if pid == 0:
         try:
-            out, err = p.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            kill_group(p.pid)
-            p.communicate()
-            return {'status': 'timeout', 'error': 'import did not finish in %ss' % timeout}
-        kill_group(p.pid)  # anything the module spawned
-    for line in reversed(out.splitlines()):
-        if line.startswith(MARK):
-            return json.loads(line[len(MARK):])
-    last = next((line for line in reversed(err.splitlines()) if line.strip()), '')
-    return {'status': 'died', 'error': 'rc=%s %s' % (p.returncode, last[:300])}
+            os.setsid()
+            os.close(read)
+            null = os.open(os.devnull, os.O_RDWR)
+            for fd, to in ((null, 0), (null, 1), (err.fileno(), 2)):
+                os.dup2(fd, to)
+            os.chdir(tempfile.mkdtemp(prefix='import_'))
+            child(name, site, write)
+        finally:
+            os._exit(1)
+    os.close(write)
+    return pid, read, err, time.time()
+
+
+def finish(pid, read, err, timed_out, timeout):
+    kill_group(pid)  # the process itself when it hangs, and anything the module spawned
+    _, status = os.waitpid(pid, 0)
+    with os.fdopen(read) as f:
+        text = '' if timed_out else f.read()
+    if timed_out:
+        return {'status': 'timeout', 'error': 'import did not finish in %ss' % timeout}
+    if text:
+        return json.loads(text)
+    err.seek(0)
+    lines = err.read().decode('utf-8', 'replace').splitlines()
+    last = next((line for line in reversed(lines) if line.strip()), '')
+    return {'status': 'died', 'error': 'rc=%s %s' % (os.waitstatus_to_exitcode(status), last[:300])}
+
+
+def check_all(mods, site, jobs, timeout):
+    todo, running, results = list(mods), {}, {}
+    while todo or running:
+        while todo and len(running) < jobs:
+            name = todo.pop(0)
+            running[name] = start(name, site)
+        # a process writes its result last, so its pipe is readable (or closed) when it is done
+        ready = select.select([r[1] for r in running.values()], [], [], 0.2)[0]
+        for name, (pid, read, err, since) in list(running.items()):
+            late = time.time() - since > timeout
+            if read in ready or late:
+                results[name] = finish(pid, read, err, late and read not in ready, timeout)
+                del running[name]
+    return results
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--site', required=True)
-    ap.add_argument('--out')
-    ap.add_argument('--only', default='')
+    ap.add_argument('--out', required=True)
+    ap.add_argument('--modules', help='file with the modules to check, one per line (default: all)')
     ap.add_argument('--jobs', type=int, default=4)
     ap.add_argument('--timeout', type=int, default=30)
-    ap.add_argument('--child')
     a = ap.parse_args()
-    if a.child:
-        child(a.child, a.site)
-        return
 
-    only = {x for x in a.only.split(',') if x}
-    mods = list_modules(a.site, only)
-    results = {}
-    with cf.ThreadPoolExecutor(a.jobs) as ex:
-        for name, res in zip(mods, ex.map(lambda m: check(m, a.site, a.timeout), mods)):
-            results[name] = res
+    if a.modules:
+        with open(a.modules) as f:
+            mods = f.read().split()
+    else:
+        mods = list_modules(a.site, None)
+    sys.path.insert(0, a.site)
+    sys.dont_write_bytecode = True
+    if mods:
+        importlib.import_module('visionport.vpros')
+        gc.freeze()
+    results = check_all(mods, a.site, a.jobs, a.timeout)
     # a timeout under load is not a verdict: retry those alone, with more time
-    for name in [m for m, r in results.items() if r['status'] == 'timeout']:
-        results[name] = check(name, a.site, a.timeout * 3)
+    late = [m for m, r in results.items() if r['status'] == 'timeout']
+    results.update(check_all(late, a.site, 1, a.timeout * 3))
 
     with open(a.out, 'w') as f:
         json.dump(results, f, indent=1, sort_keys=True)
