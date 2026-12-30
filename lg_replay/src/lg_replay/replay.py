@@ -7,10 +7,6 @@ from lg_common.logger import get_logger
 logger = get_logger('replay')
 
 
-class LgActivityException(Exception):
-    pass
-
-
 class DeviceReplay:
     """
     Initialized with device name

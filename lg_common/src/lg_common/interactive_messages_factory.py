@@ -543,9 +543,6 @@ class InteractiveSpacesMessagesFactory:
             print("Could not decode json message from InteractiveSpacesMessagesFactory")
             sys.exit(1)
 
-    def _init_publisher(self):
-        pass
-
     def _get_message(self, message_name):
         """
         Returns message as json

@@ -23,39 +23,6 @@ def MockFunc(*args, **kwargs):
 # else, store sample
 # if counter > max, rezero and reset
 
-# THRESHOLD = 3 * FULL_SCALE
-# SECONDS_BEFORE_REZERO = 30.0
-# RATE = 100.0
-# PERIOD = 1.0 / RATE
-# MAX_COUNTS = RATE * SECONDS_BEFORE_REZERO
-#
-#
-# def reset():
-#   counter = 0
-#   old_sample = Twist()
-#   new_sample = Twist()
-# def on_spacenav_msg(msg):
-#   new_sample = msg
-# def magnitude(vector):
-#   return vector.x + vector.y + vector.z
-# def diff_twist(t1, t2):
-#   return (
-#     magnitude(t1.linear) - magnitude(t2.linear),
-#     magnitude(t1.angular) - magnitude(t2.angular),
-#   )
-# def on_timer(t):
-#   if twist_equal(new_sample, Twist()):
-#     return
-#   diff_linear, diff_angular = diff_twist(new_sample, old_sample)
-#   if abs(diff_linear) < THRESHOLD and abs(diff_angular) < THRESHOLD:
-#     counter += 1
-#   else:
-#     old_sample = new_sample
-#     counter = 0
-#   if counter > MAX_COUNTS:
-#     rezero()
-#     reset()
-
 
 class SpacenavRezeroer(object):
     def __init__(self, threshold, seconds_before_rezero, rate=100, rezero=MockFunc):

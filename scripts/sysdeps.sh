@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Write each package's system deps to a separate file,
-#   so that ROS is not required to install the deps.
+# Write each package's runtime (exec) system deps to a separate file,
+#   so that ROS is not required to install the deps. The image runs no
+#   compile step, so build and test deps would only add dead weight.
 
 REPO_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )/.." &> /dev/null && pwd )
 ROS_DISTRO=${ROS_DISTRO:-noetic}
@@ -13,6 +14,7 @@ apt-get update
 rosdep update --rosdistro ${ROS_DISTRO}
 for subdir in ${SUBDIRS[*]}; do
   for key in $(rosdep keys -y --from-paths ${subdir} --rosdistro ${ROS_DISTRO} --ignore-src \
+    --dependency-types exec \
     --skip-keys=python-rospkg \
     --skip-keys=python-requests \
     --skip-keys=python-serial \

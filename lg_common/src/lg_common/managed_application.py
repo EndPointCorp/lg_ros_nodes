@@ -11,7 +11,6 @@ from lg_common.helpers import is_valid_state
 from lg_common.logger import get_logger
 logger = get_logger('managed_application')
 
-SIG_RETRY_DELAY = 0.05
 STOP_GRACE = 1.0
 
 
