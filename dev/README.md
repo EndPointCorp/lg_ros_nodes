@@ -4,7 +4,10 @@
 > against the released image in throwaway containers on the headnode
 > (conversion, sys.deps, imports, node startup, behaviour tests), with no
 > image build and nothing on a display node. See
-> [`test-image/README.md`](test-image/README.md).
+> [`test-image/README.md`](test-image/README.md). To see it draw without taking
+> over the screens, test the checkout on virtual walls beside the real one, about
+> a minute: `run_test.py --image <released> --headless --quick --checkout <this repo>`
+> in `vp-display-test`.
 
 Four ways to get this checkout onto `42-a`, in increasing order of how long they
 last. The real change still ships via a `lg_version` manifest → Jenkins.
@@ -13,8 +16,8 @@ last. The real change still ships via a `lg_version` manifest → Jenkins.
 |---|---|---|---|---|
 | **Hot-patch** | `hotpatch-42a.sh` | ~5s, only the patched nodes blink | container's writable layer | no — `lg-ros` recreates the container at boot |
 | **Bind-mount** | `deploy-42a.sh` | ~20s, container recreates (**display blanks**) | compose `volumes:` + files in `/tmp` | no — both are on the RAM overlay |
-| **Private image tag** | `build-image.sh` + `deploy-image.sh` | ~60s | a real image, plus that node's `image:` line | image yes, pointer **no** |
-| **Promote to `:lg`** | `build-image.sh` + `deploy-image.sh -L` | ~60s | the fleet tag in the head registry | **yes** |
+| **Private image tag** | `build-image.sh` + `deploy-image.sh` | ~5s | a real image, plus that node's `image:` line | image yes, pointer **no** |
+| **Promote to `:lg`** | `build-image.sh` + `deploy-image.sh -L` | ~5s | the fleet tag in the head registry | **yes** |
 
 ### Why a reboot is the thing that resets a display node
 
@@ -220,7 +223,10 @@ exactly the lg_ros_nodes stages of the upstream Dockerfile, using the
    package-data lookups read), re-running the `sys.deps` apt install only if the
    dependency set actually changed.
 
-No credentials, no network beyond the base image, ~1 minute.
+`dev/convert.py` does steps 1 to 3 without starting Python for every step and package, and writes
+only the files that differ from the base, so the added layer holds just the
+change. No credentials, no network beyond the base image; about 4 s, plus the
+apt time when `sys.deps` grew.
 
 To confirm it is faithful, diff the install space against the base — for a
 one-file change, exactly one file should differ:
@@ -234,8 +240,9 @@ diff -rq <(docker-export base) <(docker-export new)   # see git history for the 
 - Only rebuilds lg_ros_nodes. Moving chrome, google earth, `visionport`,
   `vpext`, `vpbridge`, `lg_cesium`, `lg_pannellum` or `lg_unity` needs the real
   `lg_image_build.py`.
-- `transform_ros_pkg` copies files in; it does not delete. A file **removed**
-  from a package still lingers in the install space of a derived image (a full
-  build would drop it).
+- A package directory **removed** from the checkout stays in a derived image (a
+  full build would drop it). Single files removed from a package do go.
+- A dependency **removed** from `sys.deps` stays installed. The `sysdeps` step
+  of `test-image` checks a removal properly.
 - `.msg`/`.srv` changes still need vpros model regeneration — those models ship
   inside the `visionport` wheel, not from this repo.

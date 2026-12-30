@@ -8,7 +8,11 @@ process group and working dir. After --secs it is either still running
 diffed by compare.py, so nodes that need params or hardware they don't have
 fail the same way in both and are not reported.
 
-usage: smoke_nodes.py --site DIR --only a,b --out FILE [--secs N] [--jobs N]
+Nodes are started --jobs at a time (starting one takes about a CPU second),
+and each is watched for --secs after it has started, so all of them run side by
+side and the whole step takes little longer than one node.
+
+usage: smoke_nodes.py --site DIR --modules FILE --out FILE [--secs N] [--jobs N]
 """
 import argparse
 import json
@@ -21,19 +25,6 @@ import tempfile
 import time
 
 ERR_LINE = re.compile(r'^[A-Za-z_][\w.]*(Error|Exception|Exit|Interrupt)\b')
-
-
-def scripts(site, only):
-    mods = []
-    for top in sorted(only):
-        d = os.path.join(site, top, 'scripts')
-        if not os.path.isdir(d):
-            continue
-        for f in sorted(os.listdir(d)):
-            stem = f[:-3]
-            if f.endswith('.py') and stem.isidentifier() and stem != '__init__':
-                mods.append('%s.scripts.%s' % (top, stem))
-    return mods
 
 
 def signal_group(pid, sig):
@@ -56,56 +47,76 @@ def summarize(log_path):
     return tb, err[:300], lines[-12:]
 
 
-def run_batch(mods, site, secs, workdir):
-    procs = {}
-    for mod in mods:
-        node = 'smoke_' + mod.replace('.scripts.', '_').replace('.', '_')
-        cwd = tempfile.mkdtemp(dir=workdir)
-        log = os.path.join(cwd, 'output.log')
-        env = dict(os.environ, PYTHONPATH=site, PYTHONUNBUFFERED='1', PYTHONDONTWRITEBYTECODE='1')
-        with open(log, 'w') as out:
-            p = subprocess.Popen([sys.executable, '-m', mod, '__name:=' + node],
-                                 cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT,
-                                 stdin=subprocess.DEVNULL, start_new_session=True)
-        procs[mod] = (p, log)
-    deadline = time.time() + secs
-    while time.time() < deadline and any(p.poll() is None for p, _ in procs.values()):
-        time.sleep(0.5)
-    results = {}
-    for mod, (p, log) in procs.items():
-        rc = p.poll()
-        if rc is None:
-            status = 'alive'
-            signal_group(p.pid, signal.SIGTERM)
-        else:
-            status = 'exit0' if rc == 0 else 'crash'
-        tb, err, tail = summarize(log)
-        results[mod] = {'status': status, 'rc': rc, 'traceback': tb, 'error': err, 'tail': tail}
-    time.sleep(2)
-    for p, _ in procs.values():
-        signal_group(p.pid, signal.SIGKILL)  # stragglers and anything they spawned
-        try:
-            p.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
+def cpu_seconds(pid):
+    try:
+        with open('/proc/%d/stat' % pid) as f:
+            fields = f.read().rsplit(')', 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+    except (OSError, IndexError):
+        return None
+
+
+def start(mod, site, workdir):
+    node = 'smoke_' + mod.replace('.scripts.', '_').replace('.', '_')
+    cwd = tempfile.mkdtemp(dir=workdir)
+    log = os.path.join(cwd, 'output.log')
+    env = dict(os.environ, PYTHONPATH=site, PYTHONUNBUFFERED='1', PYTHONDONTWRITEBYTECODE='1')
+    with open(log, 'w') as out:
+        p = subprocess.Popen([sys.executable, '-m', mod, '__name:=' + node],
+                             cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+    return p, log
+
+
+def run_all(mods, site, secs, jobs, workdir):
+    """--secs count from when a node has finished starting, so a busy machine does not make a node
+    that would still crash look alive."""
+    todo, running, results = list(mods), {}, {}
+    while todo or running:
+        now = time.time()
+        for r in running.values():
+            # started: it used no CPU for a moment after its imports (or it never rests)
+            if r['started'] is None:
+                used = cpu_seconds(r['proc'].pid)
+                if used is not None:
+                    if used - r['cpu'] >= 0.02 or used < 0.2:
+                        r['cpu'], r['busy'] = used, now
+                    if now - r['busy'] > 0.4 or now - r['since'] > 20:
+                        r['started'] = now
+        while todo and sum(r['started'] is None and r['proc'].poll() is None for r in running.values()) < jobs:
+            mod = todo.pop(0)
+            p, log = start(mod, site, workdir)
+            running[mod] = {'proc': p, 'log': log, 'since': now, 'busy': now, 'cpu': 0, 'started': None}
+        for mod, r in list(running.items()):
+            p, rc = r['proc'], r['proc'].poll()
+            if rc is None:
+                if r['started'] is None or now - r['started'] < secs:
+                    continue
+                # a node whose main thread died takes a while to come down
+                if now - r['started'] < secs + 15 and summarize(r['log'])[0]:
+                    continue
+            tb, err, tail = summarize(r['log'])
+            results[mod] = {'status': 'alive' if rc is None else 'exit0' if rc == 0 else 'crash', 'rc': rc,
+                            'traceback': tb, 'error': err, 'tail': tail}
+            signal_group(p.pid, signal.SIGKILL)  # the node and anything it spawned
+            p.wait()
+            del running[mod]
+        time.sleep(0.1)
     return results
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--site', required=True)
-    ap.add_argument('--only', required=True)
+    ap.add_argument('--modules', required=True, help='file with the node modules to start, one per line')
     ap.add_argument('--out', required=True)
-    ap.add_argument('--secs', type=float, default=12)
+    ap.add_argument('--secs', type=float, default=8)
     ap.add_argument('--jobs', type=int, default=4)
     a = ap.parse_args()
 
-    mods = scripts(a.site, {x for x in a.only.split(',') if x})
-    workdir = tempfile.mkdtemp(prefix='smoke_')
-    results = {}
-    batch = max(1, a.jobs * 2)  # nodes mostly idle; start a few more than cores
-    for i in range(0, len(mods), batch):
-        results.update(run_batch(mods[i:i + batch], a.site, a.secs, workdir))
+    with open(a.modules) as f:
+        mods = f.read().split()
+    results = run_all(mods, a.site, a.secs, a.jobs, tempfile.mkdtemp(prefix='smoke_'))
     with open(a.out, 'w') as f:
         json.dump(results, f, indent=1, sort_keys=True)
     counts = {}
