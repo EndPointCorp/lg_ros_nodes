@@ -76,9 +76,12 @@ def main():
     # translate_director hands scenes to the pool by publishing on topic_name,
     # which this node also subscribes to. rospy drops a message published
     # before that connection is up, so without this wait the initial state was
-    # lost whenever the USCS service answered quickly.
+    # lost whenever the USCS service answered quickly. vpros has no
+    # get_num_connections and needs no wait: the subscription and the message
+    # share the node's one broker connection, and the subscription goes first.
     wait_until = rospy.get_time() + global_dependency_timeout
-    while adhocbrowser_viewport_publisher.get_num_connections() < 1:
+    num_connections = getattr(adhocbrowser_viewport_publisher, 'get_num_connections', None)
+    while num_connections is not None and num_connections() < 1:
         if rospy.is_shutdown():
             return
         if rospy.get_time() > wait_until:
